@@ -11,10 +11,19 @@ the splash and Home widgets are created. Layout uses the movie aspect unless
 the visible game window is narrower. Both sizes are recorded in the log.
 
 Storefront-specific patches adjust Home, View All, search, details, Load Order,
-and Options. The Load Order pass derives a footer-safe list bottom from the
+and Options. Each feature's patches form one group: every site's stock bytes
+are checked before any of them is written, so a mismatch skips the whole
+feature rather than leaving its layout, input, and scrolling out of step.
+`tools/PatchCheck.cpp` runs the same groups against a mapped `Starfield.exe`.
+
+The Load Order pass derives a footer-safe list bottom from the
 logical viewport and changes its row geometry and scroll window together. Its
-archive popup uses a separate centered compact rectangle set.
-Detail page geometry uses the first selected ultrawide aspect in the session.
+archive popup uses a separate centered compact rectangle set. Mouse clicks on
+a row toggle its entry only over the left checkbox. The hit test maps the
+cursor through the storefront's centered movie area, so it stays aligned when
+the window is wider than the layout.
+All geometry uses the aspect selected on the first Creations entry in the
+session. Changing resolution afterward requires a restart.
 The artwork draw guard checks the current cache entry before drawing
 a tile. The storage-capacity widget begins after the full installed-item action
 row rather than sharing its horizontal space.

@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("CreationMenuOverhaul")
-set_version("0.6.7")
+set_version("0.6.8")
 set_arch("x64")
 set_languages("c++23")
 add_rules("mode.release")
@@ -13,4 +13,11 @@ target("CreationMenuOverhaul")
         description = "Compact Starfield Creations layouts for standard and ultrawide displays"
     })
     add_files("src/CreationsMenu.cpp")
+
+-- Offline stock-byte check against a Starfield.exe. Not packaged.
+target("PatchCheck")
+    set_kind("binary")
+    set_default(false)
+    add_deps("commonlibsf")
+    add_files("tools/PatchCheck.cpp")
 

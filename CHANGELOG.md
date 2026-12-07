@@ -6,6 +6,19 @@ All notable changes to Creation Menu Overhaul, formerly Ultrawide Creations Menu
 
 No unreleased changes.
 
+## [0.6.8] - 2026-12-06
+
+- Applied each layout feature's patches all together or not at all, so a
+  conflicting mod can no longer leave a layout half applied.
+- Kept the Load Order checkbox clickable when the storefront is pillarboxed,
+  such as Standard on an ultrawide display.
+- Logged a warning if the plugin runs on an unsupported game version, and
+  documented that SFSE records its own refusal in `sfse.txt`.
+- Positioned both fullscreen gallery arrows together, and corrected the
+  trampoline space check for their hooks.
+- Added the PatchCheck tool, which checks every patch site against a
+  `Starfield.exe` without launching the game.
+
 ## [0.6.7] - 2026-11-26
 
 - Shortened Ultrawide Home cards to give category headings clearance from the row above.
