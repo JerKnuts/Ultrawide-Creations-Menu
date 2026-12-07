@@ -1,27 +1,24 @@
-# Ultrawide Creations Menu 0.5.17
+# Creation Menu Overhaul 0.6.7
 
-Ultrawide Creations Menu adapts Starfield's Creations storefront to the wide
-viewport supplied by Native Ultrawide Menus. It changes only the Creations
-interface and leaves the main menu and other game menus to the companion mod.
+Creation Menu Overhaul, formerly Ultrawide Creations Menu, gives Starfield's
+Creations storefront a compact layout for standard and ultrawide displays.
 
 ## Features
 
-- Applies the ultrawide layout on the first Creations entry.
-- Centers the Home banner across seven card positions.
+- Applies the selected layout on the first Creations entry.
+- Centers the Home banner above the Creation rows.
 - Aligns banner arrows, tags, and slide indicators.
 - Uses compact Home cards with more room for long titles and prices.
+- Shows six larger Creation cards plus View All in each Home row in both modes.
 - Keeps loading artwork and spinners inside their image slots.
 - Displays full-width discount ribbons and localized Bundle labels.
 - Uses a centered eight-column grid for View All and search results.
-- Reworks detail pages to clear the footer and keep action buttons visible.
-- Constrains fullscreen gallery artwork by height while preserving 16:9.
-- Centers fullscreen navigation arrows outside the image edges.
+- Reworks the detail page and fullscreen gallery for both layouts.
 - Gives the Options dialog enough height for every row.
 - Fits up to ten compact Load Order entries above the command footer.
 - Keeps the Like icon clear of the file size and version in Load Order.
 - Uses the left checkbox for mouse enable and disable actions in Load Order.
-- Keeps the installed-item action row clear of the storage-capacity bar.
-- Keeps animated download progress inside the compact Download button.
+- Keeps the installed-item actions, storage bar, and animated download progress aligned.
 - Uses a narrower, centered Load Order Archive dialog.
 
 ## Requirements
@@ -29,34 +26,39 @@ interface and leaves the main menu and other game menus to the companion mod.
 - Starfield 1.16.244
 - A matching version of SFSE
 - [Native Ultrawide Menus 6.0](https://www.nexusmods.com/starfield/mods/9410)
+  for Ultrawide only
 
 Disable other mods that patch the Creations storefront layout before testing.
 
 ## Installation with Mod Organizer 2
 
-1. Install and enable Native Ultrawide Menus 6.0.
-2. Install the [v0.5.15 MO2 archive](../../releases/tag/v0.5.15).
-3. Enable Ultrawide Creations Menu after Native Ultrawide Menus.
-4. Disable any older Ultrawide Creations Menu test entry.
-5. Launch Starfield through SFSE.
+1. Disable earlier Ultrawide Creations Menu or Creation Menu Overhaul installs.
+   The renamed DLL can otherwise load alongside the old one.
+2. Install one ZIP. Choose **Standard (16:9)** for displays such as 1920×1080,
+   2560×1440, and 3840×2160. Choose **Ultrawide (21:9)** for displays such as
+   3440×1440 and enable Native Ultrawide Menus.
+3. Launch Starfield through SFSE. To switch modes, enable the other ZIP's
+   installation in MO2 and restart the game.
 
-The archive installs one file:
+Both downloads install the same DLL alongside the settings file for that mode:
 
 ```text
-SFSE/Plugins/UltrawideCreationsMenu.dll
+SFSE/Plugins/CreationMenuOverhaul.dll
+SFSE/Plugins/CreationMenuOverhaul.ini
 ```
 
 ## Compatibility and testing
 
-Version 0.5.17 targets Starfield 1.16.244. The baseline layout was tested
-at 3440x1440. Other 21:9 and 32:9 resolutions need community verification.
+Version 0.6.7 targets Starfield 1.16.244. Test the Standard option at 16:9 with
+Native Ultrawide Menus disabled and the Ultrawide option at 3440×1440 with
+Native Ultrawide Menus enabled. Full-width 32:9 is unverified.
 Because the plugin patches runtime-specific native code, it should not be used
 after a Starfield update until compatibility has been confirmed.
 
-For a clean test, enable only Native Ultrawide Menus and Ultrawide Creations
-Menu among UI-layout plugins. Report the Starfield resolution, game version,
-SFSE version, and attach `Documents/My Games/Starfield/SFSE/Logs/Ultrawide
-Creations Menu.log` when describing a problem.
+For a clean test, disable other Creations layout mods. Report the selected mode,
+Starfield resolution, game version, and SFSE version. Attach
+`Documents/My Games/Starfield/SFSE/Logs/Creation Menu Overhaul.log` when
+describing a problem.
 
 ## Build
 
@@ -65,15 +67,13 @@ submodule.
 
 ```powershell
 git submodule update --init --recursive
-xmake build UltrawideCreationsMenu
+xmake build CreationMenuOverhaul
 .\staging\New-TestPackage.ps1
 ```
 
-The packaging script checks the DLL's embedded version and creates an MO2-ready
-ZIP with a SHA-256 checksum under `build/staging/`.
+The packaging script checks the DLL's embedded version and creates separate
+MO2-ready ZIPs with SHA-256 checksums under `build/staging/`.
 
 ## Releases
 
-The [v0.5.15 GitHub release](../../releases/tag/v0.5.15) includes the installable
-MO2 archive, source snapshot, and checksums. See [CHANGELOG.md](CHANGELOG.md) for
-the standalone mod's release history.
+See [CHANGELOG.md](CHANGELOG.md) for the release history.

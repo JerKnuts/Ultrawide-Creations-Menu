@@ -1,4 +1,4 @@
-# Ultrawide Creations Menu research
+# Creation Menu Overhaul research
 
 ## Supported runtime
 
@@ -8,8 +8,8 @@ update requires a new compatibility review even when the menu appears to open.
 
 ## Viewport integration
 
-Native Ultrawide Menus supplies the wide engine scene and matching cursor
-bounds. The Creations storefront has an additional 16:9 cap in its own resize
+In Ultrawide mode, Native Ultrawide Menus supplies the wide engine scene and
+matching cursor bounds. The storefront has an additional 16:9 cap in its resize
 method at RVA `0x13C59D3`. Replacing that branch allows the stock storefront
 path to derive its scale and pointer offsets from the wide movie viewport while
 leaving the game's shared aspect constant untouched.
@@ -17,7 +17,8 @@ leaving the game's shared aspect constant untouched.
 The first-entry disclaimer is constructed before the storefront resize and
 first-update callbacks. The constructor call at RVA `0x13C4EC0` receives
 the Creations movie width and height. The plugin installs layout patches there
-and bypasses the constructor's local aspect cap at RVA `0x2C14995`.
+and bypasses the constructor's local aspect cap at RVA `0x2C14995` in Ultrawide
+mode. Standard keeps both stock viewport branches and uses a 16:9 layout.
 
 ## Home and results layouts
 
@@ -71,7 +72,8 @@ coordinates outside the resized image and its true vertical center.
 
 ## Validation
 
-The primary test configuration is 3440x1440 with Native Ultrawide Menus 6.0.
+Test Standard at 16:9 without Native Ultrawide Menus and Ultrawide at
+3440x1440 with Native Ultrawide Menus 6.0.
 A release pass should cover the first Creations entry after a cold launch,
 Home, View All, search, Options, free and paid items, discounts, bundles,
 Load Order navigation through the first and last entries, detail actions,

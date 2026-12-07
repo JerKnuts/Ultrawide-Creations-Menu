@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -63,22 +64,22 @@ void UpdateMarketplaceBytes(std::uintptr_t base, std::uintptr_t rva, const void*
 {
     auto* address = reinterpret_cast<void*>(base + rva);
     if (std::memcmp(address, stock, size) != 0) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace polish skipped at RVA {:#x}: unexpected stock value", rva);
+        REX::WARN("Creation Menu Overhaul: Marketplace polish skipped at RVA {:#x}: unexpected stock value", rva);
         return;
     }
     DWORD oldProtection = 0;
     if (!VirtualProtect(address, size, executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE,
             &oldProtection)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace polish skipped at RVA {:#x}: protection change failed", rva);
+        REX::WARN("Creation Menu Overhaul: Marketplace polish skipped at RVA {:#x}: protection change failed", rva);
         return;
     }
     std::memcpy(address, value, size);
     if (executable && !FlushInstructionCache(GetCurrentProcess(), address, size)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace polish at RVA {:#x}: cache flush failed", rva);
+        REX::WARN("Creation Menu Overhaul: Marketplace polish at RVA {:#x}: cache flush failed", rva);
     }
     DWORD unused = 0;
     if (!VirtualProtect(address, size, oldProtection, &unused)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace polish at RVA {:#x}: protection restore failed", rva);
+        REX::WARN("Creation Menu Overhaul: Marketplace polish at RVA {:#x}: protection restore failed", rva);
     }
 }
 
@@ -93,9 +94,7 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     const float logicalHeight = 3840.0f / aspect;
     // The bottom command bar occupies the last part of the viewport.
     const float shift = std::clamp(1973.0f + 96.0f - logicalHeight, 0.0f, 600.0f);
-    if (shift == 0.0f) {
-        return;
-    }
+    // Standard has room for the same compact controls without a vertical shift.
 
     struct RectanglePatch
     {
@@ -111,7 +110,7 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
             &stockOrientation, sizeof(stockOrientation)) != 0 ||
         std::memcmp(reinterpret_cast<const void*>(base + actionWidgetWidthRva),
             &stockActionWidgetWidth, sizeof(stockActionWidgetWidth)) != 0) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: unexpected stock action geometry");
+        REX::WARN("Creation Menu Overhaul: Marketplace details skipped: unexpected stock action geometry");
         return;
     }
 
@@ -180,17 +179,17 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
         std::memcmp(reinterpret_cast<const void*>(base + galleryBottomRva), &galleryBottom, sizeof(galleryBottom)) != 0 ||
         std::memcmp(reinterpret_cast<const void*>(base + scissorLeftRva), &stockLeft, sizeof(stockLeft)) != 0 ||
         std::memcmp(reinterpret_cast<const void*>(base + scissorRightLoadRva), stockRightLoad.data(), stockRightLoad.size()) != 0) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: unexpected gallery bounds");
+        REX::WARN("Creation Menu Overhaul: Marketplace details skipped: unexpected gallery bounds");
         return;
     }
     if (std::memcmp(scrollbar, stockScrollbar.data(), stockScrollbar.size()) != 0) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: unexpected scrollbar positioning");
+        REX::WARN("Creation Menu Overhaul: Marketplace details skipped: unexpected scrollbar positioning");
         return;
     }
     for (const auto& rectangle : rectangles) {
         if (std::memcmp(reinterpret_cast<const void*>(base + rectangle.rva),
                 rectangle.stock.data(), sizeof(rectangle.stock)) != 0) {
-            REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: unexpected rectangle at RVA {:#x}", rectangle.rva);
+            REX::WARN("Creation Menu Overhaul: Marketplace details skipped: unexpected rectangle at RVA {:#x}", rectangle.rva);
             return;
         }
     }
@@ -200,14 +199,14 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     DWORD galleryProtection = 0;
     DWORD rectangleProtection = 0;
     if (!VirtualProtect(gallery, galleryCodeLength, PAGE_EXECUTE_READWRITE, &galleryProtection)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: gallery protection change failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace details skipped: gallery protection change failed ({})", GetLastError());
         return;
     }
     DWORD unused = 0;
     if (!VirtualProtect(firstRectangle, length, PAGE_READWRITE, &rectangleProtection)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details skipped: rectangle protection change failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace details skipped: rectangle protection change failed ({})", GetLastError());
         if (!VirtualProtect(gallery, galleryCodeLength, galleryProtection, &unused)) {
-            REX::WARN("Ultrawide Creations Menu: Marketplace details: gallery protection restore failed ({})", GetLastError());
+            REX::WARN("Creation Menu Overhaul: Marketplace details: gallery protection restore failed ({})", GetLastError());
         }
         return;
     }
@@ -221,20 +220,20 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     std::memcpy(reinterpret_cast<void*>(base + scissorRightLoadRva), insetRightLoad.data(), insetRightLoad.size());
     std::memcpy(scrollbar, compactScrollbar.data(), compactScrollbar.size());
     if (!FlushInstructionCache(GetCurrentProcess(), gallery, galleryCodeLength)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details: gallery instruction cache flush failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace details: gallery instruction cache flush failed ({})", GetLastError());
     }
     for (const auto& rectangle : rectangles) {
         std::memcpy(reinterpret_cast<void*>(base + rectangle.rva),
             rectangle.replacement.data(), sizeof(rectangle.replacement));
     }
     if (!VirtualProtect(firstRectangle, length, rectangleProtection, &unused)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details: rectangle protection restore failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace details: rectangle protection restore failed ({})", GetLastError());
     }
     if (!VirtualProtect(gallery, galleryCodeLength, galleryProtection, &unused)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace details: gallery protection restore failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace details: gallery protection restore failed ({})", GetLastError());
     }
-    REX::INFO("Ultrawide Creations Menu: Marketplace details: logical height {:.1f}, detail bounds reduced by {:.1f}", logicalHeight, shift);
-    // The fullscreen gallery uses the current ultrawide width for horizontal
+    REX::INFO("Creation Menu Overhaul: Marketplace details: logical height {:.1f}, detail bounds reduced by {:.1f}", logicalHeight, shift);
+    // The fullscreen gallery uses the current viewport width for horizontal
     // centering, but retains a 2160-high coordinate space vertically. Keep
     // the stock vertical anchor so the shorter image starts below the header.
     UpdateMarketplaceValue(base, 0x4F04EE8, 1620.0f, fullscreenWidth / 2.0f, false);
@@ -264,7 +263,7 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
             FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + rightArrowPositionRva), arrowHook.size());
         }
     } else {
-        REX::WARN("Ultrawide Creations Menu: fullscreen arrow alignment unavailable");
+        REX::WARN("Creation Menu Overhaul: fullscreen arrow alignment unavailable");
     }
     // This rectangle is used only by the detail-action constructors. Match
     // their initial child widths to the horizontal list's smaller slots.
@@ -319,18 +318,18 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     constexpr float stockArrowCenter = 576.0f;
     auto* arrowCenter = reinterpret_cast<void*>(base + arrowCenterRva);
     if (std::memcmp(arrowCenter, &stockArrowCenter, sizeof(stockArrowCenter)) != 0) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace arrow alignment skipped: unexpected stock midpoint");
+        REX::WARN("Creation Menu Overhaul: Marketplace arrow alignment skipped: unexpected stock midpoint");
         return;
     }
     DWORD arrowProtection = 0;
     if (!VirtualProtect(arrowCenter, sizeof(stockArrowCenter), PAGE_READWRITE, &arrowProtection)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace arrow alignment skipped: protection change failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace arrow alignment skipped: protection change failed ({})", GetLastError());
         return;
     }
     const float previewCenter = previewHeight / 2.0f;
     std::memcpy(arrowCenter, &previewCenter, sizeof(previewCenter));
     if (!VirtualProtect(arrowCenter, sizeof(stockArrowCenter), arrowProtection, &unused)) {
-        REX::WARN("Ultrawide Creations Menu: Marketplace arrows: protection restore failed ({})", GetLastError());
+        REX::WARN("Creation Menu Overhaul: Marketplace arrows: protection restore failed ({})", GetLastError());
     }
 }
 
@@ -417,7 +416,7 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
     for (const auto& patch : patches) {
         if (std::memcmp(reinterpret_cast<const void*>(base + patch.rva),
                 patch.stock.data(), patch.stock.size()) != 0) {
-            REX::WARN("Ultrawide Creations Menu: eight-column results skipped at RVA {:#x}: unexpected stock bytes", patch.rva);
+            REX::WARN("Creation Menu Overhaul: eight-column results skipped at RVA {:#x}: unexpected stock bytes", patch.rva);
             return;
         }
     }
@@ -435,17 +434,15 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
     RedirectMarketplaceConstant(base, 0x2C476D4, 0x4F04E28, 0x4F04E14); // Long grid top 620 -> 560
 }
 
-constexpr float marketplaceHomeCardWidth = 368.0f;
-constexpr float marketplaceHomeCardPitch = 400.0f;
-constexpr std::uint8_t marketplaceHomeVisibleCards = 8;
+constexpr float marketplaceBannerWidth = 2768.0f;
+constexpr float marketplaceHomeCardWidth = 468.0f;
+constexpr float ultrawideHomeHeadingInset = 88.0f;
+constexpr float standardHomeHeadingInset = 101.0f;
 
 void InstallCompactMarketplaceBanner(std::uintptr_t base)
 {
-    // The banner stays centered over the middle seven tile positions.
-    constexpr int bannerCardCount = 7;
-    constexpr float bannerWidth = marketplaceHomeCardWidth +
-        (bannerCardCount - 1) * marketplaceHomeCardPitch;
-    UpdateMarketplaceValue(base, 0x2C53854, 3640.0f, bannerWidth, true);
+    // Keep the centered banner width in sync with its native overlay offsets.
+    UpdateMarketplaceValue(base, 0x2C53854, 3640.0f, marketplaceBannerWidth, true);
 
     // The banner draws its lower shadow separately from the artwork and overlays.
     UpdateMarketplaceValue(base, 0x2C551C6, std::array<unsigned char, 3>{ 0xFF, 0x50, 0x10 },
@@ -737,7 +734,7 @@ void InstallMarketplaceArtworkDrawGuard(std::uintptr_t base)
 {
     auto& trampoline = REL::GetTrampoline();
     if (trampoline.free_size() < 4 * sizeof(std::uintptr_t)) {
-        REX::WARN("Ultrawide Creations Menu: Creations artwork draw guard unavailable");
+        REX::WARN("Creation Menu Overhaul: Creations artwork draw guard unavailable");
         return;
     }
     isMarketplaceArtworkReady = reinterpret_cast<MarketplaceArtworkReady>(base + 0x2C29E20);
@@ -770,7 +767,7 @@ void InstallMarketplaceArtworkDrawGuard(std::uintptr_t base)
         const auto slot = trampoline.allocate_branch6(reinterpret_cast<std::uintptr_t>(draw));
         const auto distance = static_cast<std::intptr_t>(slot) - static_cast<std::intptr_t>(base + rva + endOfCall);
         if (!std::in_range<std::int32_t>(distance)) {
-            REX::WARN("Ultrawide Creations Menu: Creations draw hook is out of range at RVA {:#x}", rva);
+            REX::WARN("Creation Menu Overhaul: Creations draw hook is out of range at RVA {:#x}", rva);
             return;
         }
         const auto displacement = static_cast<std::int32_t>(distance);
@@ -813,24 +810,24 @@ void DrawMarketplaceRowAboveFooter(void* row)
 
     const float scale = *marketplaceLayoutScale;
     const auto height = *marketplaceViewportHeight;
-    if (scale > 0.0f && height > 0 && top >= static_cast<float>(height) / scale - footerClearance) {
+    if (scale > 0.0f && height > 0 &&
+        top >= static_cast<float>(height) / scale - footerClearance) {
         return;
     }
     drawMarketplaceRow(row);
 }
 
-void InstallCompactMarketplaceHomeRows(std::uintptr_t base)
+void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
 {
-    // Match the carousel's row bounds to its reduced card artwork and footer.
-    // Two rows must fit between the banner and the command footer at 3440x1440:
-    // the first row sits one row pitch below the banner origin, so each pitch
-    // unit moves row 2 twice. Give the text the height freed by the artwork.
+    // Keep the artwork shallow enough for the previous row's cards to clear
+    // the next category heading at the tighter Ultrawide row pitch.
     constexpr float artworkWidth = marketplaceHomeCardWidth;
-    constexpr float artworkHeight = 182.0f;
-    UpdateMarketplaceValue(base, 0x2C31AB9, 730.0f, 428.0f, true);  // Home row pitch
-    UpdateMarketplaceValue(base, 0x2C4857A, 200.0f, 65.0f, true);   // Heading to cards
-    // Center nine Home tiles, including View All, with clear edge lanes for arrows.
-    RedirectMarketplaceConstant(base, 0x2C48555, 0x4F04E38, 0x4F04DE0); // Pitch 730 -> 400
+    const float artworkHeight = ultrawide ? 170.0f : 230.0f;
+    UpdateMarketplaceValue(base, 0x2C31AB9, 730.0f, ultrawide ? 428.0f : 512.0f, true);
+    UpdateMarketplaceValue(base, 0x2C4857A, 200.0f,
+        ultrawide ? ultrawideHomeHeadingInset : standardHomeHeadingInset, true);
+    // A 500-unit pitch leaves 32 units between card edges and centers seven tiles.
+    RedirectMarketplaceConstant(base, 0x2C48555, 0x4F04E38, 0x4F04E04);
     RedirectMarketplaceConstant(base, 0x2C48566, 0x4F053C8, 0x4F05398); // Offset -270 -> -80
     // Exclude card centers outside the viewport so adjacent tiles stay out of the arrow lanes.
     UpdateMarketplaceValue(base, 0x2C4932E, std::array<unsigned char, 5>{0xC4, 0xC1, 0x62, 0x58, 0xE3},
@@ -860,8 +857,8 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base)
     UpdateMarketplaceValue(base, 0x2C59679, std::array<unsigned char, 3>{ 0xFF, 0x50, 0x10 },
         std::array<unsigned char, 3>{ 0x0F, 0x1F, 0x00 }, true);
 
-    // Cull only the draw of rows whose heading starts within the footer area.
-    // The stock update, paging, and input handlers can still scroll them into view.
+    // Allow a partial row above the footer so the game's footer gradient
+    // can fade it out. Cull rows that start inside the command bar.
     constexpr std::uintptr_t rowDrawSlot = 0x4EFD098;
     drawMarketplaceRow = reinterpret_cast<MarketplaceRowDraw>(base + 0x2C49080);
     constexpr std::uintptr_t marketplaceScaleRva = 0x592F9D0;
@@ -871,12 +868,11 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base)
 
     // The native two-line title splitter measures against a fixed stock width.
     for (const auto operand : {0x2C58668, 0x2C58C93}) {
-        RedirectMarketplaceConstant(base, operand, 0x4F04E30, 0x4F04DBC); // 695 -> 340
+        RedirectMarketplaceConstant(base, operand, 0x4F04E30, 0x4F04DF8);
     }
     // Row, arrow, and clip height must cover the artwork, both text lines, and focus growth.
-    RedirectMarketplaceConstant(base, 0x2C4879D, 0x4F04E14, 0x4F04DD8); // 560 -> 375
-    // Move both arrow icons and hit areas up by 88 units. The native icon
-    // anchor uses the sum of card inset and row height (65 + 375).
+    RedirectMarketplaceConstant(base, 0x2C4879D, 0x4F04E14, ultrawide ? 0x4F04DE8 : 0x4F04DF8);
+    // Position the arrow icons inside the compact card rows and align their hit areas.
     RedirectMarketplaceConstant(base, 0x2C494D4, 0x4F0433C, 0x4F04250); // 0.5 -> 0.3
     RedirectMarketplaceConstant(base, 0x2C494BC, 0x4F04CE4, 0x4F04BB0); // Hit top offset 120 -> 32
     for (const auto operand : { 0x2C49510, 0x2C49595 }) {
@@ -888,7 +884,8 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base)
     UpdateMarketplaceValue(base, 0x2C49854, 402.0f, artworkHeight, true); // View All
 
     // Keep the carousel's visible count, selection wrap, and paging in sync.
-    constexpr auto visibleCards = marketplaceHomeVisibleCards;
+    constexpr std::uint8_t visibleCards = 6;
+    constexpr auto finalCardIndex = static_cast<std::uint8_t>(visibleCards - 1);
     constexpr std::array visibleCountOperands{
         0x2C48997, 0x2C48C38, 0x2C48C47, 0x2C48C52, 0x2C48C55,
         0x2C48CE2, 0x2C48EC2, 0x2C49193, 0x2C49469
@@ -896,10 +893,10 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base)
     for (const auto operand : visibleCountOperands) {
         UpdateMarketplaceValue(base, operand, std::uint8_t{5}, visibleCards, true);
     }
-    UpdateMarketplaceValue(base, 0x2C48FBA, std::uint8_t{4}, std::uint8_t{visibleCards - 1}, true);
-    UpdateMarketplaceValue(base, 0x2C48FC4, std::uint32_t{4}, std::uint32_t{visibleCards - 1}, true);
-    UpdateMarketplaceValue(base, 0x2C49031, std::uint8_t{4}, std::uint8_t{visibleCards - 1}, true);
-    UpdateMarketplaceValue(base, 0x2C4903F, std::uint32_t{4}, std::uint32_t{visibleCards - 1}, true);
+    UpdateMarketplaceValue(base, 0x2C48FBA, std::uint8_t{4}, finalCardIndex, true);
+    UpdateMarketplaceValue(base, 0x2C48FC4, std::uint32_t{4}, std::uint32_t{finalCardIndex}, true);
+    UpdateMarketplaceValue(base, 0x2C49031, std::uint8_t{4}, finalCardIndex, true);
+    UpdateMarketplaceValue(base, 0x2C4903F, std::uint32_t{4}, std::uint32_t{finalCardIndex}, true);
     // Moving focus between Home rows keeps the on-screen card slot and clamps
     // it to the target row only when that row is shorter than the visible count.
     constexpr std::array rowChangeClampOperands{ 0x2C2F625, 0x2C2F880 }; // Up, Down
@@ -1037,7 +1034,27 @@ void InstallCompactMarketplaceLoadOrder(std::uintptr_t base, float aspect)
         &ActivateLoadOrderCheckbox, false);
 }
 
-void InstallCompactMarketplaceDialogs(std::uintptr_t base)
+using UpdateDisclaimerPanel = void (*)(std::byte*);
+UpdateDisclaimerPanel updateDisclaimerPanel = nullptr;
+
+void FitStandardDisclaimerPanel(std::byte* notice)
+{
+    updateDisclaimerPanel(notice);
+
+    // The stock draw path recalculates the panel each frame. Match its final
+    // horizontal bounds to the centered text, preserving the measured height.
+    constexpr std::size_t panelOffset = 0x1C0;
+    constexpr std::size_t textOffset = 0x2A0;
+    constexpr std::size_t rectOffset = 0x20;
+    constexpr float horizontalPadding = 46.0f;
+    const auto text = ReadMarketplaceField<MarketplaceRect>(notice + textOffset, rectOffset);
+    auto panel = ReadMarketplaceField<MarketplaceRect>(notice + panelOffset, rectOffset);
+    panel[0] = text[0] - horizontalPadding;
+    panel[2] = text[2] + horizontalPadding;
+    SetMarketplaceWidgetRect(notice + panelOffset, panel);
+}
+
+void InstallCompactMarketplaceDialogs(std::uintptr_t base, bool ultrawide)
 {
     // Keep the two-choice Load Order Archive dialog centered, but reduce its
     // stock 2400-pixel width to a compact 1400-pixel presentation while
@@ -1060,16 +1077,34 @@ void InstallCompactMarketplaceDialogs(std::uintptr_t base)
 
     // The notice background is sized from the text's measured height, but
     // centers against a separate copy of the stock text box height.
-    constexpr std::uint32_t noticeTextBoxHeight = 373;
+    const std::uint32_t noticeTextBoxHeight = ultrawide ? 373 : 500;
     constexpr std::uint32_t noticeAnchorY = 890;
-    UpdateMarketplaceValue(base, 0x2C3340D, 72.0f, 37.5f, true);
+    const float noticeTextWidth = ultrawide ? 1329.0f : 1781.0f;
+    const float noticeFontSize = ultrawide ? 37.5f : 50.25f;
+    const std::uint8_t noticePadding = ultrawide ? 63 : 84;
+    UpdateMarketplaceValue(base, 0x2C3340D, 72.0f, noticeFontSize, true);
     UpdateMarketplaceValue(base, 0x4F062C0, std::array{ 0.0f, 0.0f, 2540.0f, 710.0f },
-        std::array{ 0.0f, 0.0f, 1329.0f, static_cast<float>(noticeTextBoxHeight) }, false);
+        std::array{ 0.0f, 0.0f, noticeTextWidth, static_cast<float>(noticeTextBoxHeight) }, false);
     UpdateMarketplaceValue(base, 0x2C33AE6, std::uint32_t{710}, noticeTextBoxHeight, true);
-    RedirectMarketplaceConstant(base, 0x2C33AAD, 0x4F04F40, 0x4F04ECC); // 2640 -> 1395
-    UpdateMarketplaceValue(base, 0x2C33AB3, std::uint8_t{100}, std::uint8_t{63}, true);
+    RedirectMarketplaceConstant(base, 0x2C33AAD, 0x4F04F40, 0x4F04ECC); // Compact background width
+    UpdateMarketplaceValue(base, 0x2C33AB3, std::uint8_t{100}, noticePadding, true);
     RedirectMarketplaceConstant(base, 0x2C33432, 0x4F04E88, 0x4F04E6C); // 945 -> 890
     UpdateMarketplaceValue(base, 0x2C33AFB, std::uint32_t{945}, noticeAnchorY, true);
+    if (!ultrawide) {
+        constexpr std::uintptr_t panelUpdateCall = 0x2C31EB1;
+        constexpr std::uintptr_t panelUpdateRva = 0x2C33A20;
+        const auto* site = reinterpret_cast<const std::byte*>(base + panelUpdateCall);
+        constexpr std::array<std::uint8_t, 5> stockCall{ 0xE8, 0x6A, 0x1B, 0x00, 0x00 };
+        auto& trampoline = REL::GetTrampoline();
+        if (trampoline.free_size() >= 14 &&
+            std::memcmp(site, stockCall.data(), stockCall.size()) == 0) {
+            updateDisclaimerPanel = reinterpret_cast<UpdateDisclaimerPanel>(base + panelUpdateRva);
+            trampoline.write_call<5>(base + panelUpdateCall, &FitStandardDisclaimerPanel);
+            FlushInstructionCache(GetCurrentProcess(), site, stockCall.size());
+        } else {
+            REX::WARN("Creation Menu Overhaul: Standard disclaimer panel fitting unavailable");
+        }
+    }
 
     // Use the native button rectangles so mouse and controller selection
     // follow the compact layout.
@@ -1108,8 +1143,37 @@ void InstallCompactMarketplaceDialogs(std::uintptr_t base)
 }
 
 constexpr float minimumUltrawideAspect = 2.2f;
+constexpr float standardAspect = 16.0f / 9.0f;
 constexpr std::uintptr_t marketplaceConstructRva = 0x2C145D0;
 std::uintptr_t marketplaceModule = 0;
+
+enum class LayoutMode { standard, ultrawide };
+LayoutMode layoutMode = LayoutMode::standard;
+
+void ReadLayoutMode()
+{
+    const auto plugin = GetModuleHandleW(L"CreationMenuOverhaul.dll");
+    std::wstring path(32768, L'\0');
+    const auto length = plugin ? GetModuleFileNameW(plugin, path.data(), static_cast<DWORD>(path.size())) : 0;
+    if (length == 0 || length >= path.size()) {
+        REX::WARN("Creation Menu Overhaul: could not locate the settings file. Using Standard mode.");
+        return;
+    }
+    path.resize(length);
+    path.resize(path.find_last_of(L"\\/") + 1);
+    path += L"CreationMenuOverhaul.ini";
+
+    std::array<wchar_t, 32> value{};
+    GetPrivateProfileStringW(L"Layout", L"Mode", L"Standard", value.data(),
+        static_cast<DWORD>(value.size()), path.c_str());
+    if (_wcsicmp(value.data(), L"Ultrawide") == 0) {
+        layoutMode = LayoutMode::ultrawide;
+    } else if (_wcsicmp(value.data(), L"Standard") != 0) {
+        REX::WARN("Creation Menu Overhaul: unrecognized layout mode. Using Standard mode.");
+    }
+    REX::INFO("Creation Menu Overhaul: {} layout selected",
+        layoutMode == LayoutMode::ultrawide ? "Ultrawide" : "Standard");
+}
 
 struct ViewportSize
 {
@@ -1139,63 +1203,74 @@ BOOL CALLBACK FindLargestProcessWindow(HWND window, LPARAM parameter)
     return TRUE;
 }
 
-void PrepareUltrawideCreations(float width, float height)
+bool InstallUltrawideViewport()
+{
+    // Use the supplied movie area in both construction and resize.
+    // Leave the shared engine aspect constant untouched.
+    constexpr std::uintptr_t resizeBranch = 0x13C59D3;
+    constexpr std::uintptr_t startupBranch = 0x2C14995;
+    constexpr std::array<unsigned char, 2> resizeStock{ 0x77, 0x15 };
+    constexpr std::array<unsigned char, 2> resizeUncapped{ 0x66, 0x90 };
+    constexpr std::array<unsigned char, 2> startupStock{ 0x76, 0x49 };
+    constexpr std::array<unsigned char, 2> startupUncapped{ 0xEB, 0x49 };
+    const auto* resizeSite = reinterpret_cast<const void*>(marketplaceModule + resizeBranch);
+    const auto* startupSite = reinterpret_cast<const void*>(marketplaceModule + startupBranch);
+    if (std::memcmp(resizeSite, resizeStock.data(), resizeStock.size()) != 0 ||
+        std::memcmp(startupSite, startupStock.data(), startupStock.size()) != 0) {
+        REX::WARN("Creation Menu Overhaul: unexpected storefront viewport branch");
+        return false;
+    }
+    UpdateMarketplaceValue(marketplaceModule, resizeBranch, resizeStock, resizeUncapped, true);
+    if (std::memcmp(resizeSite, resizeUncapped.data(), resizeUncapped.size()) != 0) {
+        return false;
+    }
+    UpdateMarketplaceValue(marketplaceModule, startupBranch, startupStock, startupUncapped, true);
+    return std::memcmp(startupSite, startupUncapped.data(), startupUncapped.size()) == 0;
+}
+
+void PrepareCreationsLayout(float width, float height)
 {
     static std::atomic_bool installed = false;
     if (installed.load()) {
         return;
     }
 
-    if (!GetModuleHandleW(L"NativeUltrawideMenus.dll")) {
+    const bool ultrawide = layoutMode == LayoutMode::ultrawide;
+    if (ultrawide && !GetModuleHandleW(L"NativeUltrawideMenus.dll")) {
         [[maybe_unused]] static const bool reported = [] {
-            REX::WARN("Ultrawide Creations Menu requires Native Ultrawide Menus");
+            REX::WARN("Creation Menu Overhaul: Ultrawide mode requires Native Ultrawide Menus");
             return true;
         }();
         return;
     }
 
-    if (!(width > 0 && height > 0 && width / height >= minimumUltrawideAspect)) {
+    if (width <= 0 || height <= 0) {
         return;
     }
+    const float movieAspect = width / height;
+    if (ultrawide && movieAspect < minimumUltrawideAspect) {
+        REX::WARN("Creation Menu Overhaul: Ultrawide mode did not receive a wide storefront viewport");
+        return;
+    }
+    // Standard uses the engine's stock 16:9 viewport. Adjust geometry only.
+    const float aspect = ultrawide ? movieAspect : standardAspect;
 
     static std::once_flag install;
-    std::call_once(install, [width, height] {
-        // Use the supplied movie area in both construction and resize.
-        // Leave the shared engine aspect constant untouched.
-        constexpr std::uintptr_t capBranch = 0x13C59D3;
-        constexpr std::array<unsigned char, 2> stock{ 0x77, 0x15 };
-        constexpr std::array<unsigned char, 2> uncapped{ 0x66, 0x90 };
-        constexpr std::uintptr_t startupCap = 0x2C14995;
-        constexpr std::array<unsigned char, 2> startupStock{ 0x76, 0x49 };
-        constexpr std::array<unsigned char, 2> startupUncapped{ 0xEB, 0x49 };
-        const auto* site = reinterpret_cast<const void*>(marketplaceModule + capBranch);
-        const auto* startupSite = reinterpret_cast<const void*>(marketplaceModule + startupCap);
-        if (std::memcmp(site, stock.data(), stock.size()) != 0 ||
-            std::memcmp(startupSite, startupStock.data(), startupStock.size()) != 0) {
-            REX::WARN("Ultrawide Creations Menu: unexpected storefront viewport branch");
+    std::call_once(install, [width, height, aspect, ultrawide] {
+        if (ultrawide && !InstallUltrawideViewport()) {
             return;
         }
-        UpdateMarketplaceValue(marketplaceModule, capBranch, stock, uncapped, true);
-        if (std::memcmp(site, uncapped.data(), uncapped.size()) != 0) {
-            return;
-        }
-
-        UpdateMarketplaceValue(marketplaceModule, startupCap, startupStock, startupUncapped, true);
-        if (std::memcmp(startupSite, startupUncapped.data(), startupUncapped.size()) != 0) {
-            return;
-        }
-
-        const float aspect = width / height;
         InstallMarketplaceDetailBounds(marketplaceModule, aspect);
         InstallMarketplaceResultsHeading(marketplaceModule);
         InstallCompactMarketplaceResultsGrid(marketplaceModule);
         InstallCompactMarketplaceBanner(marketplaceModule);
-        InstallCompactMarketplaceHomeRows(marketplaceModule);
+        InstallCompactMarketplaceHomeRows(marketplaceModule, ultrawide);
         InstallCompactMarketplaceLoadOrder(marketplaceModule, aspect);
         InstallMarketplaceArtworkDrawGuard(marketplaceModule);
-        InstallCompactMarketplaceDialogs(marketplaceModule);
+        InstallCompactMarketplaceDialogs(marketplaceModule, ultrawide);
         installed.store(true);
-        REX::INFO("Ultrawide Creations Menu: layout initialized at {:.0f}x{:.0f}", width, height);
+        REX::INFO("Creation Menu Overhaul: {} layout initialized at {:.0f}x{:.0f}",
+            ultrawide ? "Ultrawide" : "Standard", width, height);
     });
 }
 
@@ -1207,7 +1282,7 @@ void PrepareAndConstructMarketplace(void* settings)
     const auto height = ReadMarketplaceField<float>(bytes, 0x1C);
     ViewportSize window{};
     EnumWindows(&FindLargestProcessWindow, reinterpret_cast<LPARAM>(&window));
-    REX::INFO("Ultrawide Creations Menu: Creations movie {:.0f}x{:.0f}, game window {}x{}",
+    REX::INFO("Creation Menu Overhaul: Creations movie {:.0f}x{:.0f}, game window {}x{}",
         width, height, window.width, window.height);
 
     // The renderer can pillarbox the movie inside a wider window. For
@@ -1215,9 +1290,9 @@ void PrepareAndConstructMarketplace(void* settings)
     // immediately after changing display settings.
     if (window.width > 0 && window.height > 0 && height > 0 &&
         static_cast<float>(window.width) / window.height < width / height) {
-        PrepareUltrawideCreations(static_cast<float>(window.width), static_cast<float>(window.height));
+        PrepareCreationsLayout(static_cast<float>(window.width), static_cast<float>(window.height));
     } else {
-        PrepareUltrawideCreations(width, height);
+        PrepareCreationsLayout(width, height);
     }
     reinterpret_cast<void (*)(void*)>(marketplaceModule + marketplaceConstructRva)(settings);
 }
@@ -1235,7 +1310,7 @@ bool InstallMarketplaceEntryHooks()
     const auto destination = static_cast<std::intptr_t>(constructCall + 5) +
         ReadMarketplaceField<std::int32_t>(site, 1);
     if (ReadMarketplaceField<unsigned char>(site, 0) != 0xE8 || destination != marketplaceConstructRva) {
-        REX::WARN("Ultrawide Creations Menu: unexpected storefront constructor call");
+        REX::WARN("Creation Menu Overhaul: unexpected storefront constructor call");
         return false;
     }
 
@@ -1253,5 +1328,6 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
         return false;
     }
     SFSE::Init(sfse, { .trampoline = true, .trampolineSize = 128 });
+    ReadLayoutMode();
     return InstallMarketplaceEntryHooks();
 }

@@ -1,11 +1,10 @@
-# Ultrawide Creations Menu architecture
+# Creation Menu Overhaul architecture
 
-Native Ultrawide Menus supplies the engine viewport and cursor bounds. The
-Ultrawide Creations Menu SFSE plugin checks for that dependency as the
-storefront initializes and reads the game render rectangle. It removes the
-16:9 width cap in the Marketplace menu's own resize function. The original
-function then derives drawing scale and pointer coordinates from the movie
-viewport.
+Each ZIP installs the same SFSE DLL and one INI selecting Standard or Ultrawide.
+Both modes apply compact widget geometry. Standard uses the stock 16:9 viewport.
+Ultrawide requires Native Ultrawide Menus for the engine viewport and cursor
+bounds. In that mode the plugin bypasses the Marketplace startup and resize
+aspect caps so the native storefront can use the supplied viewport.
 
 The storefront constructor hook reads the Creations movie viewport before
 the splash and Home widgets are created. Layout uses the movie aspect unless
@@ -27,5 +26,4 @@ because the gallery widget continues to expose a 2160-high coordinate space.
 Fullscreen arrow calls are redirected through two narrow position helpers so
 their centers follow the resized image rather than the old gallery midpoint.
 
-The package contains one SFSE DLL. The viewport dependency is distributed
-separately on Nexus.
+Native Ultrawide Menus is a separate download for the Ultrawide package.

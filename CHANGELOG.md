@@ -1,10 +1,48 @@
 # Changelog
 
-All notable changes to Ultrawide Creations Menu are documented here.
+All notable changes to Creation Menu Overhaul, formerly Ultrawide Creations Menu, are documented here.
 
 ## [Unreleased]
 
 No unreleased changes.
+
+## [0.6.7] - 2026-11-26
+
+- Shortened Ultrawide Home cards to give category headings clearance from the row above.
+
+## [0.6.6] - 2026-11-26
+
+- Brought Standard's six larger Creation cards plus View All to Ultrawide Home.
+- Adjusted Ultrawide artwork height and heading clearance for the shorter viewport.
+
+## [0.6.5] - 2026-11-26
+
+- Sized the Standard disclaimer panel to the text bounds with a small horizontal margin.
+
+## [0.6.4] - 2026-11-26
+
+- Enlarged the disclaimer panel and text by about 34% in Standard mode.
+- Added space below Standard Home headings so the cards no longer overlap the category titles.
+
+## [0.6.3] - 2026-11-26
+
+- Restored the partially visible next row on Standard Home so it can show through the stock footer fade.
+
+## [0.6.2] - 2026-11-26
+
+- Enlarged Standard Home cards and arranged them in two rows, each with six Creation cards and a separate View All tile.
+
+## [0.6.1] - 2026-11-26
+
+- Packaged Standard and Ultrawide as separate downloads.
+- Brought the compact detail actions, gallery, storage bar, and download progress layout to Standard.
+
+## [0.6.0] - 2026-11-26
+
+- Renamed the mod to Creation Menu Overhaul.
+- Added a FOMOD with Standard (16:9) and Ultrawide (21:9) options.
+- Added a standalone Standard layout that uses Starfield's stock viewport and brings the compact Home, results, and Load Order layouts to 16:9.
+- Retained Native Ultrawide Menus integration for the Ultrawide option.
 
 ## [0.5.17] - 2026-11-26
 
