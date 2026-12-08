@@ -4,7 +4,8 @@ All notable changes to Creation Menu Overhaul, formerly Ultrawide Creations Menu
 
 ## [Unreleased]
 
-No unreleased changes.
+- Licensed the project under GPL-3.0 with the Modding and Linking Exceptions,
+  matching CommonLibSF.
 
 ## [0.6.11] - 2026-12-07
 

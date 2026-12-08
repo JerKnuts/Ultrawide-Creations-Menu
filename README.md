@@ -90,3 +90,15 @@ checks for both modes. It exits with code 1 if any site differs.
 ## Releases
 
 See [CHANGELOG.md](CHANGELOG.md) for the release history.
+
+## License
+
+Copyright (C) 2026 JerKnuts
+
+Creation Menu Overhaul is licensed under the GNU General Public License version
+3 ([COPYING](COPYING)), with the Modding Exception and Linking Exception in
+[EXCEPTIONS](EXCEPTIONS).
+
+It is built with [CommonLibSF](https://github.com/Starfield-Reverse-Engineering/CommonLibSF)
+and commonlib-shared, under the same terms, and
+[spdlog](https://github.com/gabime/spdlog), under the MIT License.
