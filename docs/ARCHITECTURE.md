@@ -1,6 +1,7 @@
 # Creation Menu Overhaul architecture
 
-Each ZIP installs the same SFSE DLL and one INI selecting Standard or Ultrawide.
+The ZIP is a FOMOD installer. It adds the SFSE DLL and the INI for the chosen
+layout, Standard or Ultrawide.
 Both modes apply compact widget geometry. Standard uses the stock 16:9 viewport.
 Ultrawide requires Native Ultrawide Menus for the engine viewport and cursor
 bounds. In that mode the plugin bypasses the Marketplace startup and resize
@@ -25,8 +26,12 @@ the window is wider than the layout.
 All geometry uses the aspect selected on the first Creations entry in the
 session. Changing resolution afterward requires a restart.
 The artwork draw guard checks the current cache entry before drawing
-a tile. The storage-capacity widget begins after the full installed-item action
-row rather than sharing its horizontal space.
+a tile. Standard places the storage-capacity widget under the detail action row.
+Ultrawide has no room there, so it begins after the full installed-item row.
+
+The ordinary detail preview is wider than the gallery widget that positions its
+arrows. The plugin places both arrows from the preview rectangle and removes the
+gallery clip from them.
 
 The fullscreen detail gallery uses a centered 16:9 rectangle derived from
 the logical viewport height. Its horizontal half-size and arrow offsets are
@@ -35,4 +40,4 @@ because the gallery widget continues to expose a 2160-high coordinate space.
 Fullscreen arrow calls are redirected through two narrow position helpers so
 their centers follow the resized image rather than the old gallery midpoint.
 
-Native Ultrawide Menus is a separate download for the Ultrawide package.
+Native Ultrawide Menus is a separate download for the Ultrawide layout.

@@ -24,8 +24,8 @@ mode. Standard keeps both stock viewport branches and uses a 16:9 layout.
 
 The Home banner and card rows are native widgets with explicit rectangles,
 spacing, and draw calls. The compact layout centers a seven-card banner and
-rows within the 3840-wide logical storefront. View All and search pages use an
-eight-column grid with reduced horizontal and vertical spacing.
+rows within the 3840-wide logical storefront. View All and search pages use a
+seven-column grid on the same horizontal pitch as Home, with reduced row spacing.
 
 Artwork textures are borrowed from the storefront cache. Rapid browsing can
 evict an entry before its card draws, so the draw guard confirms that the

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Creation Menu Overhaul</moduleName>
+  <requiredInstallFiles>
+    <file source="SFSE\Plugins\CreationMenuOverhaul.dll" destination="SFSE\Plugins\CreationMenuOverhaul.dll" />
+  </requiredInstallFiles>
+  <installSteps order="Explicit">
+    <installStep name="Layout">
+      <optionalFileGroups order="Explicit">
+        <group name="Screen layout" type="SelectExactlyOne">
+          <plugins order="Explicit">
+            <plugin name="Standard (16:9)">
+              <description>For displays such as 1920x1080, 2560x1440, and 3840x2160. Also works on an ultrawide display, with bars at the sides.</description>
+              <files>
+                <file source="Standard\SFSE\Plugins\CreationMenuOverhaul.ini" destination="SFSE\Plugins\CreationMenuOverhaul.ini" />
+              </files>
+              <typeDescriptor>
+                <type name="Optional" />
+              </typeDescriptor>
+            </plugin>
+            <plugin name="Ultrawide (21:9)">
+              <description>For displays such as 3440x1440. Requires Native Ultrawide Menus, which is a separate download.</description>
+              <files>
+                <file source="Ultrawide\SFSE\Plugins\CreationMenuOverhaul.ini" destination="SFSE\Plugins\CreationMenuOverhaul.ini" />
+              </files>
+              <typeDescriptor>
+                <type name="Optional" />
+              </typeDescriptor>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+</config>

@@ -6,6 +6,24 @@ All notable changes to Creation Menu Overhaul, formerly Ultrawide Creations Menu
 
 No unreleased changes.
 
+## [0.6.11] - 2026-12-07
+
+- Moved the storage space bar below the detail page buttons in Standard.
+
+## [0.6.10] - 2026-12-07
+
+- Restored the missing right arrow on the detail page preview in both modes, and
+  moved Standard's left arrow out toward the edge of the image.
+- Made Standard's description text 25% larger.
+- Replaced the separate Standard and Ultrawide ZIPs with one FOMOD installer
+  that asks for the layout.
+
+## [0.6.9] - 2026-12-07
+
+- Stopped cards on View All and search results, including View More by Author,
+  from cutting each other off. They now use the same spacing as Home, in seven
+  columns instead of eight.
+
 ## [0.6.8] - 2026-12-06
 
 - Applied each layout feature's patches all together or not at all, so a

@@ -1,4 +1,4 @@
-# Creation Menu Overhaul 0.6.8
+# Creation Menu Overhaul 0.6.11
 
 Creation Menu Overhaul, formerly Ultrawide Creations Menu, gives Starfield's
 Creations storefront a compact layout for standard and ultrawide displays.
@@ -12,7 +12,7 @@ Creations storefront a compact layout for standard and ultrawide displays.
 - Shows six larger Creation cards plus View All in each Home row in both modes.
 - Keeps loading artwork and spinners inside their image slots.
 - Displays full-width discount ribbons and localized Bundle labels.
-- Uses a centered eight-column grid for View All and search results.
+- Uses a centered seven-column grid, spaced like Home, for View All and search results.
 - Reworks the detail page and fullscreen gallery for both layouts.
 - Gives the Options dialog enough height for every row.
 - Fits up to ten compact Load Order entries above the command footer.
@@ -34,13 +34,14 @@ Disable other mods that patch the Creations storefront layout before testing.
 
 1. Disable earlier Ultrawide Creations Menu or Creation Menu Overhaul installs.
    The renamed DLL can otherwise load alongside the old one.
-2. Install one ZIP. Choose **Standard (16:9)** for displays such as 1920×1080,
-   2560×1440, and 3840×2160. Choose **Ultrawide (21:9)** for displays such as
-   3440×1440 and enable Native Ultrawide Menus.
-3. Launch Starfield through SFSE. To switch modes, enable the other ZIP's
-   installation in MO2 and restart the game.
+2. Install the ZIP and choose a layout in the installer. Choose **Standard
+   (16:9)** for displays such as 1920×1080, 2560×1440, and 3840×2160. Choose
+   **Ultrawide (21:9)** for displays such as 3440×1440 and enable Native
+   Ultrawide Menus.
+3. Launch Starfield through SFSE. To switch layouts, reinstall the ZIP, choose
+   the other layout, and restart the game.
 
-Both downloads install the same DLL alongside the settings file for that mode:
+The installer adds the DLL and the settings file for the chosen layout:
 
 ```text
 SFSE/Plugins/CreationMenuOverhaul.dll
@@ -49,7 +50,7 @@ SFSE/Plugins/CreationMenuOverhaul.ini
 
 ## Compatibility and testing
 
-Version 0.6.8 targets Starfield 1.16.244. Test the Standard option at 16:9 with
+Version 0.6.11 targets Starfield 1.16.244. Test the Standard option at 16:9 with
 Native Ultrawide Menus disabled and the Ultrawide option at 3440×1440 with
 Native Ultrawide Menus enabled. Full-width 32:9 is unverified.
 Because the plugin patches runtime-specific native code, it should not be used
@@ -72,8 +73,8 @@ xmake build CreationMenuOverhaul
 .\staging\New-TestPackage.ps1
 ```
 
-The packaging script checks the DLL's embedded version and creates separate
-MO2-ready ZIPs with SHA-256 checksums under `build/staging/`.
+The packaging script checks the DLL's embedded version and creates one MO2-ready
+FOMOD ZIP with its SHA-256 checksum under `build/staging/`.
 
 After a Starfield update, check every patch site against the new executable
 before launching the game:

@@ -32,32 +32,53 @@ try {
     $stage = New-Item -ItemType Directory -Path "build/staging/$candidateName"
     $pluginPath = "SFSE/Plugins/$($dll.Name)"
     $settingsPath = 'SFSE/Plugins/CreationMenuOverhaul.ini'
-    $checksums = foreach ($mode in @('Standard', 'Ultrawide')) {
+    $root = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'package')
+    New-Item -ItemType Directory -Path "$root/fomod","$root/SFSE/Plugins" | Out-Null
+    Copy-Item -LiteralPath $dll.FullName -Destination "$root/$pluginPath"
+    $entries = @('fomod/info.xml', 'fomod/ModuleConfig.xml', $pluginPath)
+    foreach ($mode in @('Standard', 'Ultrawide')) {
         $preset = "installer/$mode/$settingsPath"
         $settings = (Get-Content -LiteralPath $preset -Raw).Trim() -split '\r?\n'
         if ($settings.Count -ne 2 -or $settings[0] -cne '[Layout]' -or $settings[1] -cne "Mode=$mode") {
             throw "Invalid layout preset: $preset"
         }
-
-        $modeRoot = Join-Path $stage.FullName $mode
-        $plugins = New-Item -ItemType Directory -Path (Join-Path $modeRoot 'SFSE/Plugins')
-        Copy-Item -LiteralPath $dll.FullName,$preset -Destination $plugins.FullName
-        $archiveName = "Creation Menu Overhaul $mode-v$version.zip"
-        $archive = Join-Path $stage.FullName $archiveName
-        tar -a -cf $archive -C $modeRoot $pluginPath $settingsPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "Packaging $mode failed with exit code $LASTEXITCODE."
-        }
-        $entries = @(tar -tf $archive)
-        if ($LASTEXITCODE -ne 0 -or $entries.Count -ne 2 -or
-            (Compare-Object @($pluginPath, $settingsPath) $entries -CaseSensitive)) {
-            throw "Unexpected archive contents in $archive."
-        }
-        $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $archiveName"
+        New-Item -ItemType Directory -Path "$root/$mode/SFSE/Plugins" | Out-Null
+        Copy-Item -LiteralPath $preset -Destination "$root/$mode/$settingsPath"
+        $entries += "$mode/$settingsPath"
     }
-    $checksums | Set-Content -LiteralPath (Join-Path $stage.FullName 'SHA256SUMS.txt') -Encoding ASCII
-    Get-ChildItem -LiteralPath $stage.FullName -File -Filter '*.zip' | Select-Object -ExpandProperty FullName
+
+    Copy-Item -LiteralPath 'installer/fomod/ModuleConfig.xml' -Destination "$root/fomod"
+    @"
+<?xml version="1.0" encoding="UTF-8"?>
+<fomod>
+  <Name>Creation Menu Overhaul</Name>
+  <Author>JerKnuts</Author>
+  <Version>$version</Version>
+</fomod>
+"@ | Set-Content -LiteralPath "$root/fomod/info.xml" -Encoding UTF8
+
+    # Every file the installer names must be in the package.
+    [xml]$config = Get-Content -LiteralPath "$root/fomod/ModuleConfig.xml" -Raw
+    foreach ($file in $config.SelectNodes('//file')) {
+        if ($entries -cnotcontains $file.source.Replace('\', '/')) {
+            throw "ModuleConfig.xml names a missing file: $($file.source)"
+        }
+    }
+
+    $archiveName = "Creation Menu Overhaul-v$version.zip"
+    $archive = Join-Path $stage.FullName $archiveName
+    tar -a -cf $archive -C $root.FullName $entries
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaging failed with exit code $LASTEXITCODE."
+    }
+    $packed = @(tar -tf $archive)
+    if ($LASTEXITCODE -ne 0 -or $packed.Count -ne $entries.Count -or
+        (Compare-Object $entries $packed -CaseSensitive)) {
+        throw "Unexpected archive contents in $archive."
+    }
+    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $archiveName" | Set-Content -LiteralPath (Join-Path $stage.FullName 'SHA256SUMS.txt') -Encoding ASCII
+    $archive
 }
 finally {
     $env:XMAKE_GLOBALDIR = $previousXmakeGlobalDir

@@ -109,7 +109,7 @@ void CheckMode(const wchar_t* path, bool ultrawide)
     REL::GetTrampoline().set_trampoline(trampoline, trampolineSize);
 
     const float aspect = ultrawide ? 3440.0f / 1440.0f : standardAspect;
-    InstallMarketplaceDetailBounds(base, aspect);
+    InstallMarketplaceDetailBounds(base, aspect, ultrawide);
     InstallMarketplaceResultsHeading(base);
     InstallCompactMarketplaceResultsGrid(base);
     InstallCompactMarketplaceBanner(base);

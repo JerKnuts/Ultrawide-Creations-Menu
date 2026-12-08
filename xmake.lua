@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 set_project("CreationMenuOverhaul")
-set_version("0.6.8")
+set_version("0.6.11")
 set_arch("x64")
 set_languages("c++23")
 add_rules("mode.release")

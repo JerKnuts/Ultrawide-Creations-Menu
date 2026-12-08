@@ -194,7 +194,45 @@ void InstallFullscreenGalleryArrows(std::uintptr_t base)
     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + rightArrowPositionRva), arrowHook.size());
 }
 
-void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
+void InstallPreviewGalleryArrows(std::uintptr_t base, float previewLeft, float previewWidth)
+{
+    // The arrow positions are their centers. Keep them inside the preview, or
+    // the same distance outside both sides when the stock left arrow already is.
+    constexpr float arrowInset = 48.0f;
+    const float leftX = (std::min)(arrowInset, previewLeft + arrowInset);
+    const float rightX = 2.0f * previewLeft + previewWidth - leftX;
+
+    // The code loads each X from a nearby constant, so hold ours in the trampoline.
+    constexpr std::size_t positionsSize = 2 * sizeof(float);
+    auto& trampoline = REL::GetTrampoline();
+    if (trampoline.free_size() < positionsSize) {
+        REX::WARN("Creation Menu Overhaul: preview arrow alignment unavailable");
+        return;
+    }
+    auto* positions = static_cast<float*>(trampoline.allocate(positionsSize));
+    positions[0] = leftX;
+    positions[1] = rightX;
+    const auto distance = reinterpret_cast<std::intptr_t>(positions) - static_cast<std::intptr_t>(base);
+    constexpr std::intptr_t margin = 0x10000000;
+    if (distance < INT32_MIN + margin || distance > INT32_MAX - margin) {
+        REX::WARN("Creation Menu Overhaul: preview arrow positions are out of range");
+        return;
+    }
+    const auto positionsRva = static_cast<std::int32_t>(distance);
+
+    MarketplacePatchSet arrows{ base, "Preview gallery arrows" };
+    arrows.Redirect(0x2C6A264, 0x4F04BF4, positionsRva);  // Left X 48
+    arrows.Redirect(0x2C6A281, 0x4F04EFC, positionsRva + static_cast<std::int32_t>(sizeof(float)));  // Right X 2000
+    // The gallery clips its arrows to its own box, which is narrower than the
+    // preview. Give them the full-viewport clip that fullscreen mode uses.
+    using Load = std::array<unsigned char, 7>;
+    constexpr Load galleryClip{ 0x48, 0x8B, 0x93, 0xD8, 0x00, 0x00, 0x00 };
+    arrows.Value(0x2C69CE9, galleryClip, Load{ 0x48, 0x8D, 0x15, 0xB8, 0x5C, 0xCC, 0x02 }, true);
+    arrows.Value(0x2C69CF6, galleryClip, Load{ 0x48, 0x8D, 0x15, 0xAB, 0x5C, 0xCC, 0x02 }, true);
+    arrows.Apply();
+}
+
+void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect, bool ultrawide)
 {
     const float logicalHeight = 3840.0f / aspect;
     // The bottom command bar occupies the last part of the viewport.
@@ -234,10 +272,14 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     details.Value(0x4F06420, Rect{ 2170, 180, 3740, 1758 }, Rect{ 2170, 180, 3740, 1758 - shift }, false);
     details.Value(0x4F06450, Rect{ 0, 0, 3240, 1823 }, Rect{ 0, 0, fullscreenWidth, fullscreenHeight }, false);
     details.Value(0x4F06470, Rect{ 2170, 1780, 3740, 1845 }, Rect{ 2170, 1780 - shift, 3740, 1845 - shift }, false);
-    // Installed items can expose five actions. Start the storage-capacity
-    // widget after that complete row so its bar and labels do not overlap.
+    // Standard has room for the storage-capacity widget under the action row.
+    // Ultrawide keeps it on the right, after the fifth action that installed
+    // items can expose, so its bar and labels do not overlap that row.
+    const float capacityTop = 1573 - galleryShift + actionRowHeight + 36.0f;
     details.Value(0x4F064C0, Rect{ 2170, 1850, 3740, 1921 },
-        Rect{ capacityLeft, 1850 - shift, 3740, 1921 - shift }, false);
+        ultrawide ? Rect{ capacityLeft, 1850 - shift, 3740, 1921 - shift } :
+                    Rect{ actionLeft, capacityTop, actionLeft + visibleActionWidth, capacityTop + 71.0f },
+        false);
     details.Value(0x4F064D0, Rect{ 100, 1573, 1120, 1973 },
         Rect{ actionLeft, 1573 - galleryShift, actionLeft + actionListWidth, 1573 - galleryShift + actionRowHeight }, false);
 
@@ -300,7 +342,8 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     details.Value(0x4F0421C, 0.24725276f, 0.185f, false);
     // The detail panel creates each tag label separately from its text body.
     details.Value(0x2C676E6, 45.0f, 35.0f, true);
-    details.Value(0x2C66854, std::uint32_t{47}, std::uint32_t{35}, true);
+    // Description body text. The taller Standard panel has room for larger text.
+    details.Value(0x2C66854, std::uint32_t{47}, std::uint32_t{ultrawide ? 35u : 44u}, true);
 
     // Use the same paragraph gap when building, measuring, and positioning
     // the rich text so the description and its scroll range stay in sync.
@@ -322,6 +365,7 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect)
     fullscreenArrowLeftX = (3840.0f - fullscreenWidth) / 2.0f - 64.0f;
     fullscreenArrowRightX = (3840.0f + fullscreenWidth) / 2.0f + 64.0f;
     InstallFullscreenGalleryArrows(base);
+    InstallPreviewGalleryArrows(base, previewLeft, previewWidth);
 }
 
 void InstallMarketplaceResultsHeading(std::uintptr_t base)
@@ -350,53 +394,69 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
         std::string_view stock;
         std::string_view replacement;
     };
-    // The native grid inlines its five-column arithmetic. Use eight columns
+    // The native grid inlines its five-column arithmetic. Use seven columns
     // consistently for layout, scrolling, input, and selection restoration.
+    // Rounding up 2^N / 7 divides these small non-negative counts exactly
+    // without the shift that follows each stock divide by five.
     constexpr std::array patches{
+        GridPatch{ 0x2C46AC5, "\xCD\xCC\xCC\xCC\xCC\xCC\xCC\xCC"sv,
+            "\x93\x24\x49\x92\x24\x49\x92\x24"sv }, // Heading row count: divide by 7
         GridPatch{ 0x2C46AD4, "\x48\xF7\xE1\x48\xC1\xEA\x02"sv,
-            "\x48\x8B\xD1\x48\xC1\xEA\x03"sv }, // Last row for the results heading
+            "\x48\xF7\xE1\x0F\x1F\x40\x00"sv },
+        GridPatch{ 0x2C471CE, "\xCD\xCC\xCC\xCC\xCC\xCC\xCC\xCC"sv,
+            "\x93\x24\x49\x92\x24\x49\x92\x24"sv }, // Mouse-wheel scroll limit
         GridPatch{ 0x2C4720D, "\x48\xF7\xE1\x48\xC1\xEA\x02"sv,
-            "\x48\x8B\xD1\x48\xC1\xEA\x03"sv }, // Mouse-wheel scroll limit
+            "\x48\xF7\xE1\x0F\x1F\x40\x00"sv },
+        GridPatch{ 0x2C4763C, "\xCD\xCC\xCC\xCC\xCC\xCC\xCC\xCC"sv,
+            "\x93\x24\x49\x92\x24\x49\x92\x24"sv }, // Layout row count
         GridPatch{ 0x2C47666, "\x48\xF7\xE2\x48\xC1\xEA\x02"sv,
-            "\x48\xC1\xEA\x03"sv }, // Layout row count
+            "\x48\xF7\xE2\x0F\x1F\x40\x00"sv },
+        GridPatch{ 0x2C47CB9, "\xCD\xCC\xCC\xCC\xCC\xCC\xCC\xCC"sv,
+            "\x93\x24\x49\x92\x24\x49\x92\x24"sv }, // Focus scroll limit
         GridPatch{ 0x2C47CCC, "\x48\xF7\xE1\xC5\xF8\x57\xC0\x48\xC1\xEA\x02"sv,
-            "\x48\x8B\xD1\xC5\xF8\x57\xC0\x48\xC1\xEA\x03"sv }, // Focus scroll limit
-        GridPatch{ 0x2C4778D, "\xB8\x67\x66\x66\x66\x41\xF7\xEE\x44\x8B\xEA\x41\xD1\xFD\x41\x8B\xC5\xC1\xE8\x1F\x44\x03\xE8"sv,
-            "\x45\x8B\xEE\x41\xC1\xED\x03"sv }, // Visible card index / 8
+            "\x48\xF7\xE1\xC5\xF8\x57\xC0\x0F\x1F\x40\x00"sv },
+        GridPatch{ 0x2C4778E, "\x67\x66\x66\x66"sv,
+            "\x25\x49\x92\x24"sv }, // Visible card index / 7
+        GridPatch{ 0x2C47798, "\x41\xD1\xFD"sv,
+            "\x0F\x1F\x00"sv },
         GridPatch{ 0x2C47860, "\x42\x8D\x04\xAD\x00\x00\x00\x00\x41\x03\xC5"sv,
-            "\x42\x8D\x04\xED\x00\x00\x00\x00"sv }, // First index of the visible row
+            "\x41\x6B\xC5\x07"sv }, // First index of the visible row
         GridPatch{ 0x2C46DE1, "\x44\x8D\x04\x80"sv,
-            "\x44\x6B\xC0\x08"sv }, // Up
+            "\x44\x6B\xC0\x07"sv }, // Up
         GridPatch{ 0x2C46E42, "\x43\x8D\x0C\x86\x41\x03\xC8"sv,
-            "\x43\x8D\x0C\xC6"sv }, // Down candidate
-        GridPatch{ 0x2C46E5C, "\xB8\x67\x66\x66\x66\x41\xF7\xE9\xD1\xFA\x8B\xC2\xC1\xE8\x1F\x03\xD0"sv,
-            "\x41\x8D\x51\x07\x45\x85\xC9\x41\x0F\x49\xD1\xC1\xFA\x03"sv }, // Down row clamp
+            "\x41\x6B\xC8\x07\x41\x03\xCE"sv }, // Down candidate
+        GridPatch{ 0x2C46E5D, "\x67\x66\x66\x66"sv,
+            "\x25\x49\x92\x24"sv }, // Down row clamp
+        GridPatch{ 0x2C46E64, "\xD1\xFA"sv,
+            "\x66\x90"sv },
         GridPatch{ 0x2C46E72, "\x8D\x04\x92"sv,
-            "\x6B\xC2\x08"sv }, // Down partial row
-        GridPatch{ 0x2C46E99, "\x43\x8D\x04\x83"sv,
-            "\x43\x8D\x04\xC3"sv }, // Down selected index
-        GridPatch{ 0x2C46EA4, "\x44\x03\xC0"sv,
-            "\x44\x8B\xC0"sv }, // Pass the index after storing the row
+            "\x6B\xC2\x07"sv }, // Down partial row
+        GridPatch{ 0x2C46E99, "\x43\x8D\x04\x83\x45\x89\x82\x90\x00\x00\x00\x44\x03\xC0\x45\x89\x9A\x8C\x00\x00\x00"sv,
+            "\x45\x89\x82\x90\x00\x00\x00\x45\x89\x9A\x8C\x00\x00\x00\x45\x6B\xC0\x07\x45\x03\xC3"sv }, // Down selected index
         GridPatch{ 0x2C46F03, "\x43\x8D\x04\x81\x44\x03\xC0"sv,
-            "\x43\x8D\x04\xC1\x44\x8B\xC0"sv }, // Left from input handler
+            "\x45\x6B\xC0\x07\x45\x03\xC1"sv }, // Left from input handler
         GridPatch{ 0x2C474E6, "\x43\x8D\x04\x81\x44\x03\xC0"sv,
-            "\x43\x8D\x04\xC1\x44\x8B\xC0"sv }, // Left from navigation action
-        GridPatch{ 0x2C4752B, "\x41\xF7\xE9\x45\x8D\x43\x01\xD1\xFA\x8B\xC2\xC1\xE8\x1F\x03\xD0"sv,
-            "\x41\x8B\xD1\xC1\xEA\x03\x45\x8D\x43\x01"sv }, // Right row clamp
+            "\x45\x6B\xC0\x07\x45\x03\xC1"sv }, // Left from navigation action
+        GridPatch{ 0x2C47506, "\x67\x66\x66\x66"sv,
+            "\x25\x49\x92\x24"sv }, // Right row clamp
+        GridPatch{ 0x2C47532, "\xD1\xFA"sv,
+            "\x66\x90"sv },
         GridPatch{ 0x2C47543, "\x04"sv,
-            "\x07"sv }, // Right edge comparison
+            "\x06"sv }, // Right edge comparison
         GridPatch{ 0x2C47548, "\x04\x00\x00\x00"sv,
-            "\x07\x00\x00\x00"sv }, // Right edge clamp
+            "\x06\x00\x00\x00"sv }, // Right edge clamp
         GridPatch{ 0x2C4754E, "\x8D\x04\x92"sv,
-            "\x6B\xC2\x08"sv }, // Right partial row
+            "\x6B\xC2\x07"sv }, // Right partial row
         GridPatch{ 0x2C47572, "\x47\x8D\x04\x90\x45\x03\xC2"sv,
-            "\x47\x8D\x04\xD0"sv }, // Right selected index
-        GridPatch{ 0x2C47E21, "\xB8\x67\x66\x66\x66\xF7\xEF\xD1\xFA\x8B\xC2\xC1\xE8\x1F\x03\xD0"sv,
-            "\x8D\x57\x07\x85\xFF\x0F\x49\xD7\xC1\xFA\x03"sv }, // Selected index / 8
+            "\x41\x6B\xC2\x07\x44\x03\xC0"sv }, // Right selected index
+        GridPatch{ 0x2C47E22, "\x67\x66\x66\x66"sv,
+            "\x25\x49\x92\x24"sv }, // Selected index / 7
+        GridPatch{ 0x2C47E28, "\xD1\xFA"sv,
+            "\x66\x90"sv },
         GridPatch{ 0x2C47E37, "\x8D\x04\x92"sv,
-            "\x6B\xC2\x08"sv }, // Selected column remainder
+            "\x6B\xC2\x07"sv }, // Selected column remainder
     };
-    MarketplacePatchSet grid{ base, "Eight-column results" };
+    MarketplacePatchSet grid{ base, "Seven-column results" };
     for (const auto& patch : patches) {
         std::array<unsigned char, 23> replacement;
         replacement.fill(0x90);
@@ -404,10 +464,11 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
         grid.Bytes(patch.rva, patch.stock.data(), replacement.data(), patch.stock.size(), true);
     }
 
-    // Eight positions on a 420-unit pitch leave 240 units on each side.
+    // Match Home's 500-unit pitch, which leaves 32 units between cards.
+    // Seven positions leave 170 units on each side.
     grid.Value(0x2C44F3B, 632.0f, 440.0f, true);
-    grid.Value(0x2C44F46, 730.0f, 420.0f, true);
-    grid.Redirect(0x2C476FE, 0x4F04CB8, 0x4F04D84); // Origin 100 -> 240
+    grid.Value(0x2C44F46, 730.0f, 500.0f, true);
+    grid.Redirect(0x2C476FE, 0x4F04CB8, 0x4F04D40); // Origin 100 -> 170
     grid.Redirect(0x2C476D4, 0x4F04E28, 0x4F04E14); // Long grid top 620 -> 560
     grid.Apply();
 }
@@ -1265,7 +1326,7 @@ void PrepareCreationsLayout(float width, float height)
         if (ultrawide && !InstallUltrawideViewport()) {
             return;
         }
-        InstallMarketplaceDetailBounds(marketplaceModule, aspect);
+        InstallMarketplaceDetailBounds(marketplaceModule, aspect, ultrawide);
         InstallMarketplaceResultsHeading(marketplaceModule);
         InstallCompactMarketplaceResultsGrid(marketplaceModule);
         InstallCompactMarketplaceBanner(marketplaceModule);
