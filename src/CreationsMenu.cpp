@@ -1,9 +1,13 @@
 #include <SFSE/SFSE.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -11,8 +15,13 @@
 #include <utility>
 #include <vector>
 
+#include "GameLookup.h"
+
 namespace {
-constexpr REL::Version supportedRuntime{ 1, 16, 244, 0 };
+constexpr REL::Version testedRuntime{ 1, 16, 244, 0 };
+
+// Branch jumps, hook pointers, and the layout constants read by patched code.
+constexpr std::size_t pluginTrampolineSize = 768;
 
 using DetailsInputHandler = bool (*)(void*, std::uint8_t*);
 DetailsInputHandler originalDetailsInput = nullptr;
@@ -90,6 +99,14 @@ void UpdateMarketplaceValue(std::uintptr_t base, std::uintptr_t rva, T stock, T 
     UpdateMarketplaceBytes(base, rva, &stock, &value, sizeof(T), executable);
 }
 
+using MarketplaceRect = std::array<float, 4>;
+
+// RIP-relative displacement between two reference addresses, as they are now.
+std::int32_t Displacement(std::uintptr_t next, std::uintptr_t target)
+{
+    return static_cast<std::int32_t>(gameLookup::Rva(target)) - static_cast<std::int32_t>(gameLookup::Rva(next));
+}
+
 // Collects the patches of one layout feature so they apply all or none.
 // A partially applied group can leave layout, input, and scrolling out of
 // sync, for example when another mod has already changed one of its sites.
@@ -105,6 +122,8 @@ public:
         Patch patch{ rva, std::vector<std::byte>(size), std::vector<std::byte>(size), executable };
         std::memcpy(patch.stock.data(), stock, size);
         std::memcpy(patch.value.data(), value, size);
+        TranslateStock(rva, patch);
+        patch.rva = gameLookup::Rva(rva);
         patches_.push_back(std::move(patch));
     }
 
@@ -117,12 +136,84 @@ public:
     // Retarget a RIP-relative operand from one constant to another.
     void Redirect(std::int32_t operand, std::int32_t stock, std::int32_t replacement)
     {
-        const auto nextInstruction = operand + 4;
-        Value(operand, stock - nextInstruction, replacement - nextInstruction, true);
+        RedirectTo(operand, stock, static_cast<std::int32_t>(gameLookup::Rva(replacement)));
+    }
+
+    // As above, to an address in the running game such as the trampoline.
+    void RedirectTo(std::int32_t operand, std::int32_t stock, std::int32_t destination)
+    {
+        const auto next = static_cast<std::int32_t>(gameLookup::Rva(operand)) + 4;
+        const auto current = static_cast<std::int32_t>(gameLookup::Rva(stock)) - next;
+        Value(operand, current, destination - next, true);
+    }
+
+    // Point a RIP-relative operand at a value of our own.
+    template <class T>
+    void Constant(std::int32_t operand, std::int32_t stock, const T& value)
+    {
+        auto& trampoline = REL::GetTrampoline();
+        if (trampoline.free_size() < sizeof(value)) {
+            unavailable_ = true;
+            return;
+        }
+        auto* storage = trampoline.allocate(sizeof(value));
+        std::memcpy(storage, &value, sizeof(value));
+        const auto distance = reinterpret_cast<std::intptr_t>(storage) - static_cast<std::intptr_t>(base_);
+        constexpr std::intptr_t margin = 0x10000000;
+        if (distance < INT32_MIN + margin || distance > INT32_MAX - margin) {
+            unavailable_ = true;
+            return;
+        }
+        RedirectTo(operand, stock, static_cast<std::int32_t>(distance));
+    }
+
+    // Replace an 8-byte "load xmm5 from a field" with a load of our own value.
+    void LoadXmm5(std::uintptr_t rva, const std::array<unsigned char, 8>& stock, float value)
+    {
+        auto& trampoline = REL::GetTrampoline();
+        if (trampoline.free_size() < sizeof(value)) {
+            unavailable_ = true;
+            return;
+        }
+        auto* storage = trampoline.allocate(sizeof(value));
+        std::memcpy(storage, &value, sizeof(value));
+        const auto distance = reinterpret_cast<std::intptr_t>(storage) -
+            static_cast<std::intptr_t>(base_ + gameLookup::Rva(rva) + stock.size());
+        if (distance < INT32_MIN || distance > INT32_MAX) {
+            unavailable_ = true;
+            return;
+        }
+        std::array<unsigned char, 8> load{ 0xC5, 0xFA, 0x10, 0x2D };
+        const auto displacement = static_cast<std::int32_t>(distance);
+        std::memcpy(load.data() + 4, &displacement, sizeof(displacement));
+        Value(rva, stock, load, true);
+    }
+
+    // Turn a field offset, already behind a new opcode, into a constant load.
+    void ReplaceField(std::uintptr_t operand, std::int32_t field, float value)
+    {
+        auto& trampoline = REL::GetTrampoline();
+        if (trampoline.free_size() < sizeof(value)) {
+            unavailable_ = true;
+            return;
+        }
+        auto* storage = trampoline.allocate(sizeof(value));
+        std::memcpy(storage, &value, sizeof(value));
+        const auto distance = reinterpret_cast<std::intptr_t>(storage) -
+            static_cast<std::intptr_t>(base_ + gameLookup::Rva(operand) + sizeof(field));
+        if (distance < INT32_MIN || distance > INT32_MAX) {
+            unavailable_ = true;
+            return;
+        }
+        Value(operand, field, static_cast<std::int32_t>(distance), true);
     }
 
     bool Apply() const
     {
+        if (unavailable_) {
+            REX::WARN("Creation Menu Overhaul: {} skipped: layout constants are out of range", name_);
+            return false;
+        }
         // Overlapping sites would fail their stock check after the first write.
         for (std::size_t i = 0; i < patches_.size(); ++i) {
             for (std::size_t j = i + 1; j < patches_.size(); ++j) {
@@ -149,6 +240,25 @@ public:
     }
 
 private:
+    struct Patch;
+
+    // Stock bytes are written as in the reference build. Take the addresses
+    // inside them from the running game, which the lookup has already verified.
+    void TranslateStock(std::uintptr_t rva, Patch& patch) const
+    {
+        const auto* unit = gameLookup::UnitAt(static_cast<std::uint32_t>(rva));
+        if (!unit) {
+            return;
+        }
+        for (std::uint32_t i = 0; i < unit->fieldCount; ++i) {
+            const auto at = unit->rva + gameLookup::fields[unit->firstField + i].offset;
+            if (at >= rva && at + 4 <= rva + patch.stock.size()) {
+                std::memcpy(patch.stock.data() + (at - rva),
+                    reinterpret_cast<const void*>(base_ + gameLookup::Rva(at)), 4);
+            }
+        }
+    }
+
     struct Patch
     {
         std::uintptr_t rva;
@@ -160,7 +270,40 @@ private:
     std::uintptr_t base_;
     std::string_view name_;
     std::vector<Patch> patches_;
+    bool unavailable_ = false;
 };
+
+// Cards are designed for the 16:9 screen, where the storefront is 2160 logical
+// units tall. A wider screen scales the storefront by its width, which enlarges
+// everything, so Ultrawide shrinks the cards to keep the same size and shape on
+// screen and fits more of them across.
+constexpr float marketplaceHomeCardWidth = 468.0f;
+constexpr float marketplaceCardArtHeight = 230.0f;
+constexpr float marketplaceCardFooterHeight = 175.0f;
+constexpr float marketplaceRowSpan = 3500.0f;  // Seven 500-unit slots at 16:9
+
+struct CardMetrics
+{
+    int perRow;       // Tiles across a Home row, and columns in results
+    float pitch;      // Horizontal distance between card centers
+    float scale;      // Logical size relative to the 16:9 card
+    float width;
+    float artHeight;
+    float height;     // Artwork plus footer
+};
+
+CardMetrics MakeCardMetrics(float aspect, bool ultrawide)
+{
+    CardMetrics card{};
+    card.scale = ultrawide ? (16.0f / 9.0f) / aspect : 1.0f;
+    // More than ten tiles would leave the hidden neighbor of a row on screen.
+    card.perRow = std::clamp(static_cast<int>(7.0f / card.scale), 7, 10);
+    card.pitch = marketplaceRowSpan / static_cast<float>(card.perRow);
+    card.width = marketplaceHomeCardWidth * card.scale;
+    card.artHeight = marketplaceCardArtHeight * card.scale;
+    card.height = (marketplaceCardArtHeight + marketplaceCardFooterHeight) * card.scale;
+    return card;
+}
 
 void InstallFullscreenGalleryArrows(std::uintptr_t base)
 {
@@ -188,10 +331,10 @@ void InstallFullscreenGalleryArrows(std::uintptr_t base)
     if (!arrows.Apply()) {
         return;
     }
-    trampoline.write_call<5>(base + leftArrowPositionRva, &PositionFullscreenLeftArrow);
-    trampoline.write_call<5>(base + rightArrowPositionRva, &PositionFullscreenRightArrow);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + leftArrowPositionRva), arrowHook.size());
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + rightArrowPositionRva), arrowHook.size());
+    trampoline.write_call<5>(base + gameLookup::Rva(leftArrowPositionRva), &PositionFullscreenLeftArrow);
+    trampoline.write_call<5>(base + gameLookup::Rva(rightArrowPositionRva), &PositionFullscreenRightArrow);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + gameLookup::Rva(leftArrowPositionRva)), arrowHook.size());
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(base + gameLookup::Rva(rightArrowPositionRva)), arrowHook.size());
 }
 
 void InstallPreviewGalleryArrows(std::uintptr_t base, float previewLeft, float previewWidth)
@@ -221,14 +364,20 @@ void InstallPreviewGalleryArrows(std::uintptr_t base, float previewLeft, float p
     const auto positionsRva = static_cast<std::int32_t>(distance);
 
     MarketplacePatchSet arrows{ base, "Preview gallery arrows" };
-    arrows.Redirect(0x2C6A264, 0x4F04BF4, positionsRva);  // Left X 48
-    arrows.Redirect(0x2C6A281, 0x4F04EFC, positionsRva + static_cast<std::int32_t>(sizeof(float)));  // Right X 2000
+    arrows.RedirectTo(0x2C6A264, 0x4F04BF4, positionsRva);  // Left X 48
+    arrows.RedirectTo(0x2C6A281, 0x4F04EFC, positionsRva + static_cast<std::int32_t>(sizeof(float)));  // Right X 2000
     // The gallery clips its arrows to its own box, which is narrower than the
     // preview. Give them the full-viewport clip that fullscreen mode uses.
     using Load = std::array<unsigned char, 7>;
     constexpr Load galleryClip{ 0x48, 0x8B, 0x93, 0xD8, 0x00, 0x00, 0x00 };
-    arrows.Value(0x2C69CE9, galleryClip, Load{ 0x48, 0x8D, 0x15, 0xB8, 0x5C, 0xCC, 0x02 }, true);
-    arrows.Value(0x2C69CF6, galleryClip, Load{ 0x48, 0x8D, 0x15, 0xAB, 0x5C, 0xCC, 0x02 }, true);
+    const auto loadViewportClip = [](std::uintptr_t next) {
+        Load load{ 0x48, 0x8D, 0x15 };
+        const auto displacement = Displacement(next, 0x592F9A8);
+        std::memcpy(load.data() + 3, &displacement, sizeof(displacement));
+        return load;
+    };
+    arrows.Value(0x2C69CE9, galleryClip, loadViewportClip(0x2C69CF0), true);
+    arrows.Value(0x2C69CF6, galleryClip, loadViewportClip(0x2C69CFD), true);
     arrows.Apply();
 }
 
@@ -321,7 +470,7 @@ void InstallMarketplaceDetailBounds(std::uintptr_t base, float aspect, bool ultr
     details.Value(0x2C3A263, stockActionWidgetWidth, actionWidgetWidth, true);
     details.Value(actionOrientationRva, stockOrientation, std::uint32_t{1}, true);
     constexpr std::uintptr_t detailsInputSlot = 0x4EFCBB8;
-    originalDetailsInput = reinterpret_cast<DetailsInputHandler>(base + 0x2C3F6B0);
+    originalDetailsInput = reinterpret_cast<DetailsInputHandler>(base + gameLookup::Rva(0x2C3F6B0));
     details.Value(detailsInputSlot, originalDetailsInput, &HandleHorizontalDetailsInput, false);
     // The action labels use explicit font sizes in the detail constructor.
     // Keep the compact labels so the download size and ownership text can share a slot.
@@ -378,14 +527,20 @@ void InstallMarketplaceResultsHeading(std::uintptr_t base)
         0xC5, 0x3A, 0x58, 0x05, 0xB8, 0xE2, 0x2B, 0x02,
         0xC5, 0x32, 0x58, 0x0D, 0xB0, 0xE2, 0x2B, 0x02
     };
-    constexpr std::array<unsigned char, 16> compact{
-        0xC5, 0x3A, 0x58, 0x05, 0xDC, 0xDF, 0x2B, 0x02,
-        0xC5, 0x32, 0x58, 0x0D, 0xD4, 0xDF, 0x2B, 0x02
+    std::array<unsigned char, 16> compact{
+        0xC5, 0x3A, 0x58, 0x05, 0x00, 0x00, 0x00, 0x00,
+        0xC5, 0x32, 0x58, 0x0D, 0x00, 0x00, 0x00, 0x00
     };
-    UpdateMarketplaceValue(base, singleRowHeadingRva, stock, compact, true);
+    const auto first = Displacement(0x2C46B40, 0x4F04B1C);
+    const auto second = Displacement(0x2C46B48, 0x4F04B1C);
+    std::memcpy(compact.data() + 4, &first, sizeof(first));
+    std::memcpy(compact.data() + 12, &second, sizeof(second));
+    MarketplacePatchSet heading{ base, "Single row heading" };
+    heading.Value(singleRowHeadingRva, stock, compact, true);
+    heading.Apply();
 }
 
-void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
+void InstallCompactMarketplaceResultsGrid(std::uintptr_t base, const CardMetrics& card)
 {
     using namespace std::literals;
     struct GridPatch
@@ -394,10 +549,12 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
         std::string_view stock;
         std::string_view replacement;
     };
-    // The native grid inlines its five-column arithmetic. Use seven columns
-    // consistently for layout, scrolling, input, and selection restoration.
-    // Rounding up 2^N / 7 divides these small non-negative counts exactly
-    // without the shift that follows each stock divide by five.
+    // The native grid inlines its five-column arithmetic. Use the chosen column
+    // count consistently for layout, scrolling, input, and selection
+    // restoration. The replacements below are written for seven columns and
+    // adjusted afterwards. Rounding up 2^N / columns divides these small
+    // non-negative counts exactly without the shift that follows each stock
+    // divide by five.
     constexpr std::array patches{
         GridPatch{ 0x2C46AC5, "\xCD\xCC\xCC\xCC\xCC\xCC\xCC\xCC"sv,
             "\x93\x24\x49\x92\x24\x49\x92\x24"sv }, // Heading row count: divide by 7
@@ -457,32 +614,84 @@ void InstallCompactMarketplaceResultsGrid(std::uintptr_t base)
             "\x6B\xC2\x07"sv }, // Selected column remainder
     };
     MarketplacePatchSet grid{ base, "Seven-column results" };
+    const auto columns = static_cast<std::uint8_t>(card.perRow);
+    const std::uint64_t magic64 = UINT64_MAX / columns + 1;
+    const std::uint32_t magic32 = UINT32_MAX / columns + 1;
     for (const auto& patch : patches) {
         std::array<unsigned char, 23> replacement;
         replacement.fill(0x90);
         std::memcpy(replacement.data(), patch.replacement.data(), patch.replacement.size());
+        if (patch.replacement == "\x93\x24\x49\x92\x24\x49\x92\x24"sv) {
+            std::memcpy(replacement.data(), &magic64, sizeof(magic64));
+        } else if (patch.replacement == "\x25\x49\x92\x24"sv) {
+            std::memcpy(replacement.data(), &magic32, sizeof(magic32));
+        } else if (patch.rva == 0x2C47543 || patch.rva == 0x2C47548) {
+            replacement[0] = static_cast<unsigned char>(columns - 1);  // Last column
+        } else {
+            // imul by the column count: 6B /r imm8.
+            for (std::size_t i = 0; i + 2 < patch.replacement.size(); ++i) {
+                if (replacement[i] == 0x6B && replacement[i + 2] == 0x07) {
+                    replacement[i + 2] = columns;
+                }
+            }
+        }
         grid.Bytes(patch.rva, patch.stock.data(), replacement.data(), patch.stock.size(), true);
     }
 
-    // Match Home's 500-unit pitch, which leaves 32 units between cards.
-    // Seven positions leave 170 units on each side.
-    grid.Value(0x2C44F3B, 632.0f, 440.0f, true);
-    grid.Value(0x2C44F46, 730.0f, 500.0f, true);
+    // Match Home's pitch, which leaves 32 units between seven cards. The row of
+    // columns leaves 170 units on each side.
+    grid.Value(0x2C44F3B, 632.0f, 440.0f * card.scale, true);
+    grid.Value(0x2C44F46, 730.0f, card.pitch, true);
     grid.Redirect(0x2C476FE, 0x4F04CB8, 0x4F04D40); // Origin 100 -> 170
-    grid.Redirect(0x2C476D4, 0x4F04E28, 0x4F04E14); // Long grid top 620 -> 560
+    // Cards hang from their centers. Ultrawide starts its first row at 370.
+    const float gridTop = card.scale < 1.0f ? 370.0f + card.height / 2.0f : 560.0f;
+    grid.Constant(0x2C476D4, 0x4F04E28, gridTop); // Long grid top
     grid.Apply();
 }
 
 constexpr float marketplaceBannerWidth = 2768.0f;
-constexpr float marketplaceHomeCardWidth = 468.0f;
-constexpr float ultrawideHomeHeadingInset = 88.0f;
+// Ultrawide card tops sit this far above the row origin.
+constexpr float ultrawideHomeCardRise = 120.0f;
 constexpr float standardHomeHeadingInset = 101.0f;
 
-void InstallCompactMarketplaceBanner(std::uintptr_t base)
+// Ultrawide rows sit a little closer to leave room for its taller banner.
+constexpr float HomeRowPitch(float scale)
+{
+    return 512.0f * scale - (scale < 1.0f ? 20.0f : 0.0f);
+}
+
+// The entry notice covers the store while it loads. Skip it: on its first
+// update, jump past the drawing and waiting to the step that closes it and
+// shows Home. The store's artwork then fills in as it arrives.
+void InstallMarketplaceNoticeSkip(std::uintptr_t base)
+{
+    MarketplacePatchSet notice{ base, "Entry notice skip" };
+    notice.Value(0x2C31E1A,
+        std::array<unsigned char, 8>{ 0xC5, 0xFA, 0x10, 0x05, 0xC6, 0x26, 0x2D, 0x02 },
+        std::array<unsigned char, 8>{ 0xE9, 0xA0, 0x01, 0x00, 0x00, 0x0F, 0x1F, 0x00 }, true);
+    notice.Apply();
+}
+
+void InstallCompactMarketplaceCategoryList(std::uintptr_t base)
+{
+    MarketplacePatchSet list{ base, "Compact category list" };
+    list.Value(0x2C2D391, 105.0f, 72.0f, true);  // Entry spacing
+    list.Constant(0x2C2D84D, 0x4F05FF0, MarketplaceRect{ 0.0f, 0.0f, 915.0f, 66.0f });
+    // The font size compared first, then the size written.
+    list.Constant(0x2C2D866, 0x4F04C04, 40.0f);
+    list.Value(0x2C2D892, 52.0f, 40.0f, true);
+    list.Apply();
+}
+
+void InstallCompactMarketplaceBanner(std::uintptr_t base, const CardMetrics& card)
 {
     MarketplacePatchSet banner{ base, "Compact Home banner" };
+    // Ultrawide shrinks the banner along with the cards.
+    const float scale = card.scale;
+    const float width = marketplaceBannerWidth * scale;
+    const float left = (3840.0f - width) / 2.0f;
     // Keep the centered banner width in sync with its native overlay offsets.
-    banner.Value(0x2C53854, 3640.0f, marketplaceBannerWidth, true);
+    banner.Value(0x2C53854, 3640.0f, width, true);
 
     // The banner draws its lower shadow separately from the artwork and overlays.
     banner.Value(0x2C551C6, std::array<unsigned char, 3>{ 0xFF, 0x50, 0x10 },
@@ -490,12 +699,23 @@ void InstallCompactMarketplaceBanner(std::uintptr_t base)
 
     // Move the overlays up with the bottom edge.
     constexpr float stockHeight = 900.0f;
-    constexpr float compactHeight = 410.0f;
-    constexpr float heightReduction = stockHeight - compactHeight;
-    banner.Value(0x2C5385E, stockHeight, compactHeight, true);
-    // Home places the first card row one row pitch below the banner origin.
-    banner.Value(0x2C62616, 310.0f, 63.0f, true);
-    banner.Value(0x2C6260A, 350.0f, 350.0f - heightReduction / 2.0f, true);
+    const float compactHeight = 410.0f * scale;
+    // Ultrawide art is taller than that. It grows downward, because the page
+    // fades out anything above the stock top edge. Tags and dots follow it.
+    const float bannerHeight = compactHeight + (scale < 1.0f ? 60.0f : 0.0f);
+    banner.Value(0x2C5385E, stockHeight, bannerHeight, true);
+    // Home places the first card row one row pitch plus this extent below the
+    // banner origin. Ultrawide keeps the first heading just under the banner.
+    const float extent = scale < 1.0f ? 85.0f + bannerHeight - HomeRowPitch(scale) : 63.0f;
+    banner.Value(0x2C62616, 310.0f, extent, true);
+    // The banner hangs from its center. Hold its top edge in place.
+    const float center = bannerHeight / 2.0f - 100.0f;
+    banner.Value(0x2C6260A, 350.0f, center, true);
+
+    // The banner row and both arrows take clicks over the stock 900 px height,
+    // which covers the first card row. The height is this value plus 100, which
+    // ends the area at the bottom of the compact banner.
+    banner.Constant(0x2C6262B, 0x4F04E64, bannerHeight);
 
     // The two arrow icons share a local Y coordinate inside their hit areas.
     // Use half the hit area height so they stay on the banner's centerline.
@@ -505,67 +725,86 @@ void InstallCompactMarketplaceBanner(std::uintptr_t base)
         std::array<unsigned char, 8>{ 0xC5, 0x7A, 0x58, 0x05, 0x42, 0x20, 0x2A, 0x02 },
         std::array<unsigned char, 8>{ 0xC5, 0x78, 0x28, 0xC3, 0x0F, 0x1F, 0x40, 0x00 }, true); // xmm8 = height / 2
     // Move the arrow hit areas and their children together. The right X is
-    // 3840 - 450, so the arrows sit equally far from the centered banner.
-    banner.Value(0x2C62B54,
-        std::array<unsigned char, 8>{ 0xC5, 0xFA, 0x10, 0xAB, 0xA4, 0x00, 0x00, 0x00 },
-        std::array<unsigned char, 8>{ 0xC5, 0xFA, 0x10, 0x2D, 0x04, 0x20, 0x2A, 0x02 }, true); // Y offset 105 -> 25
-    banner.Redirect(0x2C62B7B, 0x4F04BF8, 0x4F04DF8); // Left center 50 -> 450
+    // mirror of the left, so the arrows sit equally far from the centered banner.
+    // The icons draw 79 below this offset; Ultrawide centers them on the art.
+    banner.LoadXmm5(0x2C62B54, { 0xC5, 0xFA, 0x10, 0xAB, 0xA4, 0x00, 0x00, 0x00 },
+        scale < 1.0f ? center - 79.0f : 25.0f);
+    const float leftArrow = left - 86.0f;
+    banner.Constant(0x2C62B7B, 0x4F04BF8, leftArrow); // Left arrow center
+    std::array<unsigned char, 12> rightArrowLoad{ 0xB8, 0x00, 0x00, 0x00, 0x00, 0x66, 0x0F, 0x6E, 0xC8, 0x0F, 0x28, 0xD6 };
+    const float rightArrow = 3840.0f - leftArrow;
+    std::memcpy(rightArrowLoad.data() + 1, &rightArrow, sizeof(rightArrow));
     banner.Value(0x2C62BDF,
         std::array<unsigned char, 12>{ 0xC5, 0xFA, 0x10, 0x0D, 0xAD, 0x23, 0x2A, 0x02, 0xC5, 0xF8, 0x28, 0xD6 },
-        std::array<unsigned char, 12>{ 0xB8, 0x00, 0xE0, 0x53, 0x45, 0x66, 0x0F, 0x6E, 0xC8, 0x0F, 0x28, 0xD6 }, true); // Right center 3790 -> 3390
+        rightArrowLoad, true); // Right arrow center
 
     // Account for the narrower banner in the lower overlay positions.
-    banner.Redirect(0x2C54EAC, 0x4F04CA4, 0x4F04E04); // Tag left offset 90 -> 500
-    banner.Redirect(0x2C631F1, 0x4F04C40, 0x4F04DFC); // Diamond right anchor 65 -> 470
+    banner.Constant(0x2C54EAC, 0x4F04CA4, left - 36.0f); // Tag left offset
+    banner.Constant(0x2C631F1, 0x4F04C40, left - 66.0f); // Diamond right anchor
 
     // The native loading sprite has horizontal padding. Give its ring a
     // 340x200 destination so it looks round and stays inside the banner.
-    banner.Redirect(0x2C5487F, 0x4F04D8C, 0x4F04CB8); // Loading Y half-size 250 -> 100
-    banner.Redirect(0x2C5494D, 0x4F04DE8, 0x4F04D40); // Loading X half-size 425 -> 170
-    banner.Redirect(0x2C54A3F, 0x4F04E68, 0x4F04DBC); // Loading width 850 -> 340
-    banner.Redirect(0x2C54A47, 0x4F04E04, 0x4F04D68); // Loading height 500 -> 200
+    banner.Constant(0x2C5487F, 0x4F04D8C, 100.0f * scale); // Loading Y half-size
+    banner.Constant(0x2C5494D, 0x4F04DE8, 170.0f * scale); // Loading X half-size
+    banner.Constant(0x2C54A3F, 0x4F04E68, 340.0f * scale); // Loading width
+    banner.Constant(0x2C54A47, 0x4F04E04, 200.0f * scale); // Loading height
 
-    constexpr float titleRight = 2700.0f;
+    const float titleRight = 2700.0f * scale;
     banner.Value(0x4F062E0, std::array{ 75.0f, 470.0f, 3675.0f, 750.0f },
-        std::array{ 75.0f, 0.0f, titleRight, 263.0f }, false);
+        std::array{ 75.0f * scale, 0.0f, titleRight, 263.0f * scale }, false);
     banner.Value(0x4F062F0, std::array{ 75.0f, 600.0f, 3675.0f, 750.0f },
-        std::array{ 75.0f, 115.0f, titleRight, 263.0f }, false);
+        std::array{ 75.0f * scale, 115.0f * scale, titleRight, 263.0f * scale }, false);
 
     struct BannerOffset
     {
         std::int32_t operand;
         std::int32_t stock;
-        std::int32_t compact;
+        float compact;  // At 16:9
     };
     constexpr std::array bannerOffsets{
-        BannerOffset{ 0x2C539D8, 0x4F04E20, 0x4F04CD8 },  // 600 -> 115
-        BannerOffset{ 0x2C53ABC, 0x4F04DFC, 0x4F04DF0 },  // 470 -> 0
-        BannerOffset{ 0x2C53B09, 0x4F04E4C, 0x4F04D98 },  // 750 -> 263
-        BannerOffset{ 0x2C53B77, 0x4F04E50, 0x4F04D98 },
-        BannerOffset{ 0x2C53BE5, 0x4F04E54, 0x4F04D98 },
-        BannerOffset{ 0x2C53CFF, 0x4F04E44, 0x4F04D98 },
-        BannerOffset{ 0x2C53D65, 0x4F04E40, 0x4F04D98 },
-        BannerOffset{ 0x2C53AFB, 0x4F04F8C, 0x4F04F4C },  // Title right edge
-        BannerOffset{ 0x2C53B69, 0x4F04F88, 0x4F04F4C },
-        BannerOffset{ 0x2C53BD7, 0x4F04F84, 0x4F04F4C },
-        BannerOffset{ 0x2C53C3D, 0x4F04F80, 0x4F04F4C },
-        BannerOffset{ 0x2C53C9B, 0x4F04F7C, 0x4F04F4C },
+        BannerOffset{ 0x2C539D8, 0x4F04E20, 115.0f },  // 600 -> 115
+        BannerOffset{ 0x2C53ABC, 0x4F04DFC, 0.0f },  // 470 -> 0
+        BannerOffset{ 0x2C53B09, 0x4F04E4C, 263.0f },  // 750 -> 263
+        BannerOffset{ 0x2C53B77, 0x4F04E50, 263.0f },
+        BannerOffset{ 0x2C53BE5, 0x4F04E54, 263.0f },
+        BannerOffset{ 0x2C53CFF, 0x4F04E44, 263.0f },
+        BannerOffset{ 0x2C53D65, 0x4F04E40, 263.0f },
+        BannerOffset{ 0x2C53AFB, 0x4F04F8C, 2700.0f },  // Title right edge
+        BannerOffset{ 0x2C53B69, 0x4F04F88, 2700.0f },
+        BannerOffset{ 0x2C53BD7, 0x4F04F84, 2700.0f },
+        BannerOffset{ 0x2C53C3D, 0x4F04F80, 2700.0f },
+        BannerOffset{ 0x2C53C9B, 0x4F04F7C, 2700.0f },
     };
     for (const auto& offset : bannerOffsets) {
-        banner.Redirect(offset.operand, offset.stock, offset.compact);
+        banner.Constant(offset.operand, offset.stock, offset.compact * scale);
     }
+
+    // Tag labels: the size compared first, then the size written.
+    const float tagFont = 45.0f * scale;
+    banner.Constant(0x2C54453, 0x4F04BF0, tagFont);
+    banner.Value(0x2C544D9, 45.0f, tagFont, true);
+
+    // Slide dots: spacing and row height, then each dot and its hit area.
+    banner.Value(0x2C32DD0, 80.0f, 80.0f * scale, true);
+    // Ultrawide also lowers the dots into line with the tags.
+    const float drop = scale < 1.0f ? 34.0f * scale : 0.0f;
+    banner.Value(0x2C32DC6, 70.0f, 70.0f * scale + drop, true);
+    banner.Constant(0x2C63425, 0x4F05F40,
+        MarketplaceRect{ 0.0f, drop, 50.0f * scale, drop + 50.0f * scale });
+    banner.Constant(0x2C6344D, 0x4F05F80,
+        MarketplaceRect{ -10.0f * scale, drop - 10.0f * scale, 60.0f * scale, drop + 60.0f * scale });
 
     constexpr std::array titleFontOperands{
         0x2C53A0B, 0x2C53B32, 0x2C53BA0, 0x2C53C0E, 0x2C53C6C,
         0x2C53CCA, 0x2C53D28, 0x2C53D8E, 0x2C53DDC
     };
     for (const auto operand : titleFontOperands) {
-        banner.Value(operand, std::uint32_t{138}, std::uint32_t{84}, true);
+        banner.Value(operand, std::uint32_t{138}, static_cast<std::uint32_t>(std::lround(84.0f * scale)), true);
     }
 
     // The creator byline has a separate baseline and font from the title.
-    banner.Redirect(0x2C5412D, 0x4F04E48, 0x4F04D98); // 748 -> 263
-    banner.Value(0x2C543B3, std::uint32_t{70}, std::uint32_t{47}, true);
+    banner.Constant(0x2C5412D, 0x4F04E48, 263.0f * scale); // Byline baseline
+    banner.Value(0x2C543B3, std::uint32_t{70}, static_cast<std::uint32_t>(std::lround(47.0f * scale)), true);
     banner.Apply();
 }
 
@@ -612,8 +851,6 @@ void WriteMarketplaceField(std::byte* object, std::size_t offset, const T& value
     std::memcpy(object + offset, &value, sizeof(value));
 }
 
-using MarketplaceRect = std::array<float, 4>;
-
 void SetMarketplaceWidgetRect(std::byte* widget, const MarketplaceRect& rect)
 {
     using SetRect = void (*)(void*, const MarketplaceRect*);
@@ -621,8 +858,15 @@ void SetMarketplaceWidgetRect(std::byte* widget, const MarketplaceRect& rect)
     ReadMarketplaceField<SetRect>(vtable, 0x40)(widget, &rect);
 }
 
+// Ribbon and Bundle badge sizes are given for the seven-per-row card.
+float marketplaceCardScale = 1.0f;
 constexpr float marketplaceRibbonHeight = 56.0f;
 constexpr float marketplaceBundleBadgeWidth = 190.0f;
+
+float ScaleToCard(float value)
+{
+    return value * marketplaceCardScale;
+}
 
 bool HasMarketplaceCardSaleRibbon(const std::byte* tile, const std::byte* data,
     const MarketplaceRect& artwork)
@@ -635,7 +879,7 @@ bool HasMarketplaceCardSaleRibbon(const std::byte* tile, const std::byte* data,
     const float salePrice = ReadMarketplaceField<float>(ribbon, 0x8C);
     const auto [left, top, right, bottom] = artwork;
     return salePrice >= 0.0f && salePrice < originalPrice &&
-        right > left && bottom >= top + marketplaceRibbonHeight;
+        right > left && bottom >= top + ScaleToCard(marketplaceRibbonHeight);
 }
 
 void DrawMarketplaceWidget(std::byte* widget)
@@ -684,12 +928,12 @@ void DrawMarketplaceCardSale(const std::byte* tile, const MarketplaceDrawMatrix&
         const bool labelVisible = ReadMarketplaceField<bool>(label, visibilityOffset);
         WriteMarketplaceField(greenRibbon, visibilityOffset, true);
         WriteMarketplaceField(label, visibilityOffset, true);
-        SetMarketplaceWidgetRect(greenRibbon, { left, top, right, top + marketplaceRibbonHeight });
+        SetMarketplaceWidgetRect(greenRibbon, { left, top, right, top + ScaleToCard(marketplaceRibbonHeight) });
         DrawMarketplaceWidget(greenRibbon);
 
         const auto bounds = ReadMarketplaceField<MarketplaceRect>(label, 0x20);
         const float shiftX = (left + right - bounds[0] - bounds[2]) * 0.5f;
-        DrawTranslatedMarketplaceLabel(label, matrix, shiftX, top + 7.0f - bounds[1]);
+        DrawTranslatedMarketplaceLabel(label, matrix, shiftX, top + ScaleToCard(7.0f) - bounds[1]);
         WriteMarketplaceField(label, visibilityOffset, labelVisible);
         WriteMarketplaceField(greenRibbon, visibilityOffset, ribbonVisible);
     } else {
@@ -718,16 +962,18 @@ void DrawMarketplaceBundleBadge(const std::byte* tile, const MarketplaceDrawMatr
     auto* image = ReadMarketplaceField<std::byte*>(tile, 0x110);
     const auto artwork = ReadMarketplaceField<MarketplaceRect>(image, 0x20);
     const auto [left, top, right, bottom] = artwork;
-    const float badgeTop = top + (HasMarketplaceCardSaleRibbon(tile, data, artwork) ? marketplaceRibbonHeight : 0.0f);
+    const float badgeHeight = ScaleToCard(marketplaceRibbonHeight);
+    const float badgeWidth = ScaleToCard(marketplaceBundleBadgeWidth);
+    const float badgeTop = top + (HasMarketplaceCardSaleRibbon(tile, data, artwork) ? badgeHeight : 0.0f);
     const auto* blackTexture = FindMarketplaceBlackBackdrop();
-    if (blackTexture && right >= left + marketplaceBundleBadgeWidth && bottom >= badgeTop + marketplaceRibbonHeight) {
+    if (blackTexture && right >= left + badgeWidth && bottom >= badgeTop + badgeHeight) {
         // Keep the dark backing with the badge and clear of the sale ribbon.
         constexpr std::size_t alphaOffset = 0xC0;
         constexpr std::size_t textureOffset = 0xD0;
         const float alpha = ReadMarketplaceField<float>(image, alphaOffset);
         const auto* texture = ReadMarketplaceField<const void*>(image, textureOffset);
         WriteMarketplaceField(image, 0x20,
-            MarketplaceRect{ left, badgeTop, left + marketplaceBundleBadgeWidth, badgeTop + marketplaceRibbonHeight });
+            MarketplaceRect{ left, badgeTop, left + badgeWidth, badgeTop + badgeHeight });
         WriteMarketplaceField(image, alphaOffset, alpha * 0.75f);
         WriteMarketplaceField(image, textureOffset, blackTexture);
         drawMarketplaceImage(image);
@@ -737,10 +983,12 @@ void DrawMarketplaceBundleBadge(const std::byte* tile, const MarketplaceDrawMatr
     }
     auto* icon = ReadMarketplaceField<std::byte*>(tile, 0x130);
     auto* label = ReadMarketplaceField<std::byte*>(tile, 0xF0);
-    SetMarketplaceWidgetRect(icon, { left + 8.0f, badgeTop + 11.0f, left + 42.0f, badgeTop + 45.0f });
+    SetMarketplaceWidgetRect(icon, { left + ScaleToCard(8.0f), badgeTop + ScaleToCard(11.0f),
+        left + ScaleToCard(42.0f), badgeTop + ScaleToCard(45.0f) });
     DrawMarketplaceWidget(icon);
     const auto bounds = ReadMarketplaceField<MarketplaceRect>(label, 0x20);
-    DrawTranslatedMarketplaceLabel(label, matrix, left + 48.0f - bounds[0], badgeTop + 7.0f - bounds[1]);
+    DrawTranslatedMarketplaceLabel(label, matrix, left + ScaleToCard(48.0f) - bounds[0],
+        badgeTop + ScaleToCard(7.0f) - bounds[1]);
 }
 
 template <std::size_t handleOffset, bool banner>
@@ -779,15 +1027,15 @@ void InstallMarketplaceArtworkDrawGuard(std::uintptr_t base)
         REX::WARN("Creation Menu Overhaul: Creations artwork draw guard unavailable");
         return;
     }
-    isMarketplaceArtworkReady = reinterpret_cast<MarketplaceArtworkReady>(base + 0x2C29E20);
-    lookupMarketplaceArtwork = reinterpret_cast<MarketplaceArtworkLookup>(base + 0x2C29D30);
-    drawMarketplaceImage = reinterpret_cast<MarketplaceImageDraw>(base + 0x2C38870);
-    setMarketplaceDrawMatrix = reinterpret_cast<SetMarketplaceDrawMatrix>(base + 0x2C27240);
-    flushMarketplaceDraw = reinterpret_cast<FlushMarketplaceDraw>(base + 0x320F690);
-    marketplaceRenderer = reinterpret_cast<void* const*>(base + 0x5E7B9B8);
-    marketplaceDrawMode = reinterpret_cast<std::uint32_t*>(base + 0x5E7B9AC);
-    marketplaceArtworkCache = reinterpret_cast<const void* const*>(base + 0x5FD40C8);
-    marketplaceStaticImages = reinterpret_cast<const MarketplaceStaticImage* const*>(base + 0x5FD4078);
+    isMarketplaceArtworkReady = reinterpret_cast<MarketplaceArtworkReady>(base + gameLookup::Rva(0x2C29E20));
+    lookupMarketplaceArtwork = reinterpret_cast<MarketplaceArtworkLookup>(base + gameLookup::Rva(0x2C29D30));
+    drawMarketplaceImage = reinterpret_cast<MarketplaceImageDraw>(base + gameLookup::Rva(0x2C38870));
+    setMarketplaceDrawMatrix = reinterpret_cast<SetMarketplaceDrawMatrix>(base + gameLookup::Rva(0x2C27240));
+    flushMarketplaceDraw = reinterpret_cast<FlushMarketplaceDraw>(base + gameLookup::Rva(0x320F690));
+    marketplaceRenderer = reinterpret_cast<void* const*>(base + gameLookup::Rva(0x5E7B9B8));
+    marketplaceDrawMode = reinterpret_cast<std::uint32_t*>(base + gameLookup::Rva(0x5E7B9AC));
+    marketplaceArtworkCache = reinterpret_cast<const void* const*>(base + gameLookup::Rva(0x5FD40C8));
+    marketplaceStaticImages = reinterpret_cast<const MarketplaceStaticImage* const*>(base + gameLookup::Rva(0x5FD4078));
 
     bool hooksInRange = true;
     const auto installDrawHook = [&]<std::size_t size>(std::uintptr_t rva,
@@ -808,7 +1056,7 @@ void InstallMarketplaceArtworkDrawGuard(std::uintptr_t base)
         *call++ = 0x15;
         const auto endOfCall = (call - replacement.data()) + sizeof(std::int32_t);
         const auto slot = trampoline.allocate_branch6(reinterpret_cast<std::uintptr_t>(draw));
-        const auto distance = static_cast<std::intptr_t>(slot) - static_cast<std::intptr_t>(base + rva + endOfCall);
+        const auto distance = static_cast<std::intptr_t>(slot) - static_cast<std::intptr_t>(base + gameLookup::Rva(rva) + endOfCall);
         if (!std::in_range<std::int32_t>(distance)) {
             REX::WARN("Creation Menu Overhaul: Creations draw hook is out of range at RVA {:#x}", rva);
             hooksInRange = false;
@@ -864,19 +1112,27 @@ void DrawMarketplaceRowAboveFooter(void* row)
     drawMarketplaceRow(row);
 }
 
-void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
+void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide, const CardMetrics& card)
 {
     MarketplacePatchSet rows{ base, "Compact Home rows" };
-    // Keep the artwork shallow enough for the previous row's cards to clear
-    // the next category heading at the tighter Ultrawide row pitch.
-    constexpr float artworkWidth = marketplaceHomeCardWidth;
-    const float artworkHeight = ultrawide ? 170.0f : 230.0f;
-    rows.Value(0x2C31AB9, 730.0f, ultrawide ? 428.0f : 512.0f, true);
-    rows.Value(0x2C4857A, 200.0f,
-        ultrawide ? ultrawideHomeHeadingInset : standardHomeHeadingInset, true);
-    // A 500-unit pitch leaves 32 units between card edges and centers seven tiles.
-    rows.Redirect(0x2C48555, 0x4F04E38, 0x4F04E04);
-    rows.Redirect(0x2C48566, 0x4F053C8, 0x4F05398); // Offset -270 -> -80
+    const float scale = card.scale;
+    const auto scaledFont = [scale](float size) {
+        return static_cast<std::uint32_t>(std::lround(size * scale));
+    };
+    // Category headings and the View All label are half size on Ultrawide.
+    if (ultrawide) {
+        rows.Value(0x2C48269, 52.0f, 26.0f, true);
+        rows.Value(0x2C6DE6E, std::uint32_t{70}, std::uint32_t{35}, true);
+    }
+    rows.Value(0x2C31AB9, 730.0f, HomeRowPitch(scale), true); // Row pitch
+    // Cards hang from their centers, this far below the row origin. Ultrawide
+    // holds the card top just under the category heading.
+    const float headingInset = ultrawide ? card.height / 2.0f - ultrawideHomeCardRise : standardHomeHeadingInset;
+    rows.Value(0x2C4857A, 200.0f, headingInset, true);
+    // Center the tiles. The first center is one pitch past the row offset.
+    rows.Constant(0x2C48555, 0x4F04E38, card.pitch);
+    rows.Constant(0x2C48566, 0x4F053C8,
+        1920.0f - static_cast<float>(card.perRow + 1) / 2.0f * card.pitch);
     // Exclude card centers outside the viewport so adjacent tiles stay out of the arrow lanes.
     rows.Value(0x2C4932E, std::array<unsigned char, 5>{0xC4, 0xC1, 0x62, 0x58, 0xE3},
         std::array<unsigned char, 5>{0xC4, 0xC1, 0x78, 0x28, 0xE3}, true);
@@ -885,21 +1141,27 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
 
     // These writes initialize the two title lines used by the native splitter.
     for (const auto operand : {0x2C584E4, 0x2C58579}) {
-        rows.Value(operand, 50.0f, 39.0f, true);
+        rows.Value(operand, 50.0f, 39.0f * scale, true);
     }
-    rows.Redirect(0x2C5A073, 0x4F04AD8, 0x4F04A40); // Title inset 15 -> 8
+    rows.Constant(0x2C5A073, 0x4F04AD8, 8.0f * scale); // Title inset
 
     // The card update places the localized bundle caption next to the icon.
-    rows.Redirect(0x2C57D27, 0x4F04C0C, 0x4F04BC0); // Bundle label font 53 -> 35
-    rows.Value(0x2C57D53, 53.0f, 35.0f, true);
+    rows.Constant(0x2C57D27, 0x4F04C0C, 35.0f * scale); // Bundle label font
+    rows.Value(0x2C57D53, 53.0f, 35.0f * scale, true);
 
     // The ring occupies a narrow part of the sprite texture, so use a
     // centered 180x100 box to keep it round and clear of neighboring cards.
-    rows.Value(0x2C59B9E,
-        std::array<unsigned char, 9>{ 0xC4, 0xC1, 0x7A, 0x10, 0x9F, 0xAC, 0x00, 0x00, 0x00 },
-        std::array<unsigned char, 9>{ 0xC5, 0xFA, 0x10, 0x1D, 0x12, 0xB1, 0x2A, 0x02, 0x90 }, true); // Loading height = 100
-    rows.Redirect(0x2C59BD5, 0x4F04DB8, 0x4F04CA4); // Loading X half-size 333 -> 90
-    rows.Redirect(0x2C59BDD, 0x4F04E2C, 0x4F04D54); // Loading width 666 -> 180
+    // The height load reads an object field. Load a constant instead.
+    // The height load reads an object field. Turn it into a constant load: new
+    // opcode, then the displacement, then a filler byte.
+    rows.Value(0x2C59B9E, std::array<unsigned char, 4>{ 0xC4, 0xC1, 0x7A, 0x10 },
+        std::array<unsigned char, 4>{ 0xC5, 0xFA, 0x10, 0x1D }, true);
+    constexpr std::int32_t loadingHeightOperand = 0x2C59BA2;
+    constexpr std::int32_t stockFieldOffset = 0xAC9F;  // Bytes 9F AC 00 00
+    rows.ReplaceField(loadingHeightOperand, stockFieldOffset, 100.0f * scale);
+    rows.Value(0x2C59BA6, std::uint8_t{0x00}, std::uint8_t{0x90}, true);
+    rows.Constant(0x2C59BD5, 0x4F04DB8, 90.0f * scale); // Loading X half-size
+    rows.Constant(0x2C59BDD, 0x4F04E2C, 180.0f * scale); // Loading width
 
     // The shadow is a separate image under each card and its focus border.
     rows.Value(0x2C59679, std::array<unsigned char, 3>{ 0xFF, 0x50, 0x10 },
@@ -908,32 +1170,52 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
     // Allow a partial row above the footer so the game's footer gradient
     // can fade it out. Cull rows that start inside the command bar.
     constexpr std::uintptr_t rowDrawSlot = 0x4EFD098;
-    drawMarketplaceRow = reinterpret_cast<MarketplaceRowDraw>(base + 0x2C49080);
+    drawMarketplaceRow = reinterpret_cast<MarketplaceRowDraw>(base + gameLookup::Rva(0x2C49080));
     constexpr std::uintptr_t marketplaceScaleRva = 0x592F9D0;
-    marketplaceLayoutScale = reinterpret_cast<const float*>(base + marketplaceScaleRva);
-    marketplaceViewportHeight = reinterpret_cast<const std::int32_t*>(base + 0x592F9BC);
+    marketplaceLayoutScale = reinterpret_cast<const float*>(base + gameLookup::Rva(marketplaceScaleRva));
+    marketplaceViewportHeight = reinterpret_cast<const std::int32_t*>(base + gameLookup::Rva(0x592F9BC));
     rows.Value(rowDrawSlot, drawMarketplaceRow, &DrawMarketplaceRowAboveFooter, false);
 
     // The native two-line title splitter measures against a fixed stock width.
     for (const auto operand : {0x2C58668, 0x2C58C93}) {
-        rows.Redirect(operand, 0x4F04E30, 0x4F04DF8);
+        rows.Constant(operand, 0x4F04E30, card.width - 18.0f);
     }
     // Row, arrow, and clip height must cover the artwork, both text lines, and focus growth.
-    rows.Redirect(0x2C4879D, 0x4F04E14, ultrawide ? 0x4F04DE8 : 0x4F04DF8);
-    // Position the arrow icons inside the compact card rows and align their hit areas.
-    rows.Redirect(0x2C494D4, 0x4F0433C, 0x4F04250); // 0.5 -> 0.3
-    rows.Redirect(0x2C494BC, 0x4F04CE4, 0x4F04BB0); // Hit top offset 120 -> 32
+    const float rowHeight = ultrawide ? 349.0f : 450.0f;
+    rows.Constant(0x2C4879D, 0x4F04E14, rowHeight);
+    // Position the arrow icons inside the compact card rows and align their hit
+    // areas. The Ultrawide values keep them level with the middle of the artwork.
+    // An arrow sits (inset + height) * ratio - inset below the row origin, so this
+    // ratio centers it on the Ultrawide cards.
+    rows.Constant(0x2C494D4, 0x4F0433C,
+        ultrawide ? 2.0f * headingInset / (headingInset + rowHeight) : 0.3f);
+    // Ultrawide also brings both arrows in from the screen edges. Each arrow
+    // follows its hit area: the left one starts here, the right one there.
+    if (ultrawide) {
+        constexpr float inward = 40.0f;
+        std::array<unsigned char, 10> leftStart{ 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0, 0x66, 0x90 };
+        std::memcpy(leftStart.data() + 4, &inward, sizeof(inward));
+        rows.Value(0x2C494DC,
+            std::array<unsigned char, 10>{ 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xFA, 0x11, 0x44, 0x24, 0x20 },
+            leftStart, true);
+        rows.Constant(0x2C494EA, 0x4F04CB8, 100.0f + inward);  // Left end
+        rows.Constant(0x2C4955D, 0x4F04F90, 3740.0f - inward);  // Right start
+    }
+    // Hit top, measured down from the card center's inset: the card top plus 32.
+    rows.Constant(0x2C494BC, 0x4F04CE4,
+        ultrawide ? headingInset - ultrawideHomeCardRise + 32.0f : 32.0f);
     for (const auto operand : { 0x2C49510, 0x2C49595 }) {
         rows.Redirect(operand, 0x4F04C84, 0x4F04D3C); // Hit bottom inset 80 -> 168
     }
-    rows.Value(0x2C57F45, 715.0f, artworkWidth, true);
-    rows.Value(0x2C57F4F, 402.0f, artworkHeight, true);
-    rows.Value(0x2C4984A, 715.0f, artworkWidth, true);
-    rows.Value(0x2C49854, 402.0f, artworkHeight, true); // View All
+    rows.Value(0x2C57F45, 715.0f, card.width, true);
+    rows.Value(0x2C57F4F, 402.0f, card.artHeight, true);
+    rows.Value(0x2C4984A, 715.0f, card.width, true);
+    rows.Value(0x2C49854, 402.0f, card.artHeight, true); // View All
 
     // Keep the carousel's visible count, selection wrap, and paging in sync.
-    constexpr std::uint8_t visibleCards = 6;
-    constexpr auto finalCardIndex = static_cast<std::uint8_t>(visibleCards - 1);
+    // View All takes the last slot of the row.
+    const auto visibleCards = static_cast<std::uint8_t>(card.perRow - 1);
+    const auto finalCardIndex = static_cast<std::uint8_t>(visibleCards - 1);
     constexpr std::array visibleCountOperands{
         0x2C48997, 0x2C48C38, 0x2C48C47, 0x2C48C52, 0x2C48C55,
         0x2C48CE2, 0x2C48EC2, 0x2C49193, 0x2C49469
@@ -954,20 +1236,20 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
 
     constexpr std::array footerHeightOperands{ 0x2C5993C, 0x2C59E0C, 0x2C6DFDF };
     for (const auto operand : footerHeightOperands) {
-        rows.Redirect(operand, 0x4F04D70, 0x4F04D48); // 210 -> 175
+        rows.Constant(operand, 0x4F04D70, marketplaceCardFooterHeight * scale);
     }
     constexpr std::array footerLineOperands{ 0x2C5A07B, 0x2C5A0C7 };
     for (const auto operand : footerLineOperands) {
-        rows.Redirect(operand, 0x4F04C40, 0x4F04C10); // 65 -> 55
+        rows.Constant(operand, 0x4F04C40, 55.0f * scale);
     }
     // The same formatter sets the font for Owned, regular, and both sale prices.
     constexpr std::array priceFontOperands{ 0x2C581AA, 0x2C5823F, 0x2C582F9, 0x2C58366 };
     for (const auto operand : priceFontOperands) {
-        rows.Value(operand, std::uint32_t{53}, std::uint32_t{40}, true);
+        rows.Value(operand, std::uint32_t{53}, scaledFont(40.0f), true);
     }
     // Keep the icon size and the space reserved next to the text in sync.
-    rows.Redirect(0x2C5A178, 0x4F04C30, 0x4F04BEC); // Credit size 60 -> 44
-    rows.Redirect(0x2C5A1D5, 0x4F04C30, 0x4F04BEC);
+    rows.Constant(0x2C5A178, 0x4F04C30, 44.0f * scale); // Credit size
+    rows.Constant(0x2C5A1D5, 0x4F04C30, 44.0f * scale);
     // Both badge variants use the same 45x45 draw bounds. The right edge is
     // 50 units from the left anchor, and the top is 5 units above the baseline.
     for (const auto operand : { 0x2C5A290, 0x2C5A34E }) {
@@ -977,14 +1259,14 @@ void InstallCompactMarketplaceHomeRows(std::uintptr_t base, bool ultrawide)
         rows.Redirect(operand, 0x4F04C40, 0x4F04BE0); // Bottom offset 65 -> 40
     }
     // The price line needs room below the title line inside the card frame.
-    rows.Redirect(0x2C5A0FE, 0x4F04D78, 0x4F04D48); // Price text lower bound 220 -> 175
+    rows.Constant(0x2C5A0FE, 0x4F04D78, marketplaceCardFooterHeight * scale); // Price text lower bound
 
     // Keep focus visible without letting the enlarged card cover the next row.
     constexpr std::array focusScaleOperands{ 0x2C59ACE, 0x2C6E148, 0x2C6E3DB };
     for (const auto operand : focusScaleOperands) {
         rows.Redirect(operand, 0x4F0424C, 0x4F04050); // 30% -> 7%
     }
-    rows.Redirect(0x2C59AD6, 0x4F04C84, 0x4F04B1C); // Focus rise 80 -> 20
+    rows.Constant(0x2C59AD6, 0x4F04C84, 20.0f * scale); // Focus rise
     rows.Apply();
 }
 
@@ -1088,7 +1370,7 @@ void InstallCompactMarketplaceLoadOrder(std::uintptr_t base, float aspect)
     loadOrder.Redirect(0x2C70A20, 0x4F04F04, 0x4F04EF8);
 
     loadOrderAspect = aspect;
-    originalLoadOrderPointerActivate = reinterpret_cast<LoadOrderPointerActivate>(base + 0x2C61E30);
+    originalLoadOrderPointerActivate = reinterpret_cast<LoadOrderPointerActivate>(base + gameLookup::Rva(0x2C61E30));
     loadOrder.Value(0x4EFDFB0, originalLoadOrderPointerActivate,
         &ActivateLoadOrderCheckbox, false);
     loadOrder.Apply();
@@ -1194,13 +1476,15 @@ void InstallCompactMarketplaceDialogs(std::uintptr_t base, bool ultrawide)
     if (!ultrawide) {
         constexpr std::uintptr_t panelUpdateCall = 0x2C31EB1;
         constexpr std::uintptr_t panelUpdateRva = 0x2C33A20;
-        const auto* site = reinterpret_cast<const std::byte*>(base + panelUpdateCall);
-        constexpr std::array<std::uint8_t, 5> stockCall{ 0xE8, 0x6A, 0x1B, 0x00, 0x00 };
+        const auto* site = reinterpret_cast<const std::byte*>(base + gameLookup::Rva(panelUpdateCall));
+        std::array<std::uint8_t, 5> stockCall{ 0xE8 };
+        const auto stockDistance = Displacement(panelUpdateCall + stockCall.size(), panelUpdateRva);
+        std::memcpy(stockCall.data() + 1, &stockDistance, sizeof(stockDistance));
         auto& trampoline = REL::GetTrampoline();
         if (trampoline.free_size() >= 14 &&
             std::memcmp(site, stockCall.data(), stockCall.size()) == 0) {
-            updateDisclaimerPanel = reinterpret_cast<UpdateDisclaimerPanel>(base + panelUpdateRva);
-            trampoline.write_call<5>(base + panelUpdateCall, &FitStandardDisclaimerPanel);
+            updateDisclaimerPanel = reinterpret_cast<UpdateDisclaimerPanel>(base + gameLookup::Rva(panelUpdateRva));
+            trampoline.write_call<5>(base + gameLookup::Rva(panelUpdateCall), &FitStandardDisclaimerPanel);
             FlushInstructionCache(GetCurrentProcess(), site, stockCall.size());
         } else {
             REX::WARN("Creation Menu Overhaul: Standard disclaimer panel fitting unavailable");
@@ -1213,8 +1497,8 @@ constexpr float standardAspect = 16.0f / 9.0f;
 constexpr std::uintptr_t marketplaceConstructRva = 0x2C145D0;
 std::uintptr_t marketplaceModule = 0;
 
-enum class LayoutMode { standard, ultrawide };
-LayoutMode layoutMode = LayoutMode::standard;
+enum class LayoutMode { automatic, standard, ultrawide };
+LayoutMode layoutMode = LayoutMode::automatic;
 
 void ReadLayoutMode()
 {
@@ -1222,23 +1506,48 @@ void ReadLayoutMode()
     std::wstring path(32768, L'\0');
     const auto length = plugin ? GetModuleFileNameW(plugin, path.data(), static_cast<DWORD>(path.size())) : 0;
     if (length == 0 || length >= path.size()) {
-        REX::WARN("Creation Menu Overhaul: could not locate the settings file. Using Standard mode.");
+        REX::WARN("Creation Menu Overhaul: could not locate the settings file. Choosing the layout automatically.");
         return;
     }
     path.resize(length);
     path.resize(path.find_last_of(L"\\/") + 1);
+
     path += L"CreationMenuOverhaul.ini";
 
     std::array<wchar_t, 32> value{};
-    GetPrivateProfileStringW(L"Layout", L"Mode", L"Standard", value.data(),
+    GetPrivateProfileStringW(L"Layout", L"Mode", L"Auto", value.data(),
         static_cast<DWORD>(value.size()), path.c_str());
     if (_wcsicmp(value.data(), L"Ultrawide") == 0) {
         layoutMode = LayoutMode::ultrawide;
-    } else if (_wcsicmp(value.data(), L"Standard") != 0) {
-        REX::WARN("Creation Menu Overhaul: unrecognized layout mode. Using Standard mode.");
+    } else if (_wcsicmp(value.data(), L"Standard") == 0) {
+        layoutMode = LayoutMode::standard;
+    } else if (_wcsicmp(value.data(), L"Auto") != 0) {
+        REX::WARN("Creation Menu Overhaul: unrecognized layout mode. Choosing the layout automatically.");
     }
-    REX::INFO("Creation Menu Overhaul: {} layout selected",
-        layoutMode == LayoutMode::ultrawide ? "Ultrawide" : "Standard");
+    REX::INFO("Creation Menu Overhaul: layout mode is {}",
+        layoutMode == LayoutMode::ultrawide ? "Ultrawide" :
+        layoutMode == LayoutMode::standard  ? "Standard" :
+                                              "Auto");
+}
+
+// Ultrawide needs both Native Ultrawide Menus and a wide storefront viewport.
+// Anything else gets the Standard layout, which fits inside any wider screen.
+bool UseUltrawideLayout(float movieAspect)
+{
+    if (layoutMode == LayoutMode::standard) {
+        return false;
+    }
+    const bool menus = GetModuleHandleW(L"NativeUltrawideMenus.dll") != nullptr;
+    const bool wide = movieAspect >= minimumUltrawideAspect;
+    if (menus && wide) {
+        return true;
+    }
+    if (!menus && (wide || layoutMode == LayoutMode::ultrawide)) {
+        REX::WARN("Creation Menu Overhaul: the Ultrawide layout requires Native Ultrawide Menus. Using Standard.");
+    } else if (layoutMode == LayoutMode::ultrawide) {
+        REX::WARN("Creation Menu Overhaul: the storefront viewport is not wide enough for Ultrawide. Using Standard.");
+    }
+    return false;
 }
 
 struct ViewportSize
@@ -1279,18 +1588,18 @@ bool InstallUltrawideViewport()
     constexpr std::array<unsigned char, 2> resizeUncapped{ 0x66, 0x90 };
     constexpr std::array<unsigned char, 2> startupStock{ 0x76, 0x49 };
     constexpr std::array<unsigned char, 2> startupUncapped{ 0xEB, 0x49 };
-    const auto* resizeSite = reinterpret_cast<const void*>(marketplaceModule + resizeBranch);
-    const auto* startupSite = reinterpret_cast<const void*>(marketplaceModule + startupBranch);
+    const auto* resizeSite = reinterpret_cast<const void*>(marketplaceModule + gameLookup::Rva(resizeBranch));
+    const auto* startupSite = reinterpret_cast<const void*>(marketplaceModule + gameLookup::Rva(startupBranch));
     if (std::memcmp(resizeSite, resizeStock.data(), resizeStock.size()) != 0 ||
         std::memcmp(startupSite, startupStock.data(), startupStock.size()) != 0) {
         REX::WARN("Creation Menu Overhaul: unexpected storefront viewport branch");
         return false;
     }
-    UpdateMarketplaceValue(marketplaceModule, resizeBranch, resizeStock, resizeUncapped, true);
+    UpdateMarketplaceValue(marketplaceModule, gameLookup::Rva(resizeBranch), resizeStock, resizeUncapped, true);
     if (std::memcmp(resizeSite, resizeUncapped.data(), resizeUncapped.size()) != 0) {
         return false;
     }
-    UpdateMarketplaceValue(marketplaceModule, startupBranch, startupStock, startupUncapped, true);
+    UpdateMarketplaceValue(marketplaceModule, gameLookup::Rva(startupBranch), startupStock, startupUncapped, true);
     return std::memcmp(startupSite, startupUncapped.data(), startupUncapped.size()) == 0;
 }
 
@@ -1301,23 +1610,11 @@ void PrepareCreationsLayout(float width, float height)
         return;
     }
 
-    const bool ultrawide = layoutMode == LayoutMode::ultrawide;
-    if (ultrawide && !GetModuleHandleW(L"NativeUltrawideMenus.dll")) {
-        [[maybe_unused]] static const bool reported = [] {
-            REX::WARN("Creation Menu Overhaul: Ultrawide mode requires Native Ultrawide Menus");
-            return true;
-        }();
-        return;
-    }
-
     if (width <= 0 || height <= 0) {
         return;
     }
     const float movieAspect = width / height;
-    if (ultrawide && movieAspect < minimumUltrawideAspect) {
-        REX::WARN("Creation Menu Overhaul: Ultrawide mode did not receive a wide storefront viewport");
-        return;
-    }
+    const bool ultrawide = UseUltrawideLayout(movieAspect);
     // Standard uses the engine's stock 16:9 viewport. Adjust geometry only.
     const float aspect = ultrawide ? movieAspect : standardAspect;
 
@@ -1326,14 +1623,21 @@ void PrepareCreationsLayout(float width, float height)
         if (ultrawide && !InstallUltrawideViewport()) {
             return;
         }
+        const auto card = MakeCardMetrics(aspect, ultrawide);
+        marketplaceCardScale = card.scale;
+        REX::INFO("Creation Menu Overhaul: {} tiles per row at {:.0f}% card size", card.perRow, card.scale * 100.0f);
         InstallMarketplaceDetailBounds(marketplaceModule, aspect, ultrawide);
         InstallMarketplaceResultsHeading(marketplaceModule);
-        InstallCompactMarketplaceResultsGrid(marketplaceModule);
-        InstallCompactMarketplaceBanner(marketplaceModule);
-        InstallCompactMarketplaceHomeRows(marketplaceModule, ultrawide);
+        InstallCompactMarketplaceResultsGrid(marketplaceModule, card);
+        InstallCompactMarketplaceBanner(marketplaceModule, card);
+        InstallCompactMarketplaceHomeRows(marketplaceModule, ultrawide, card);
         InstallCompactMarketplaceLoadOrder(marketplaceModule, aspect);
         InstallMarketplaceArtworkDrawGuard(marketplaceModule);
         InstallCompactMarketplaceDialogs(marketplaceModule, ultrawide);
+        InstallMarketplaceNoticeSkip(marketplaceModule);
+        if (ultrawide) {
+            InstallCompactMarketplaceCategoryList(marketplaceModule);
+        }
         installed.store(true);
         REX::INFO("Creation Menu Overhaul: {} layout initialized at {:.0f}x{:.0f}",
             ultrawide ? "Ultrawide" : "Standard", width, height);
@@ -1360,7 +1664,25 @@ void PrepareAndConstructMarketplace(void* settings)
     } else {
         PrepareCreationsLayout(width, height);
     }
-    reinterpret_cast<void (*)(void*)>(marketplaceModule + marketplaceConstructRva)(settings);
+    reinterpret_cast<void (*)(void*)>(marketplaceModule + gameLookup::Rva(marketplaceConstructRva))(settings);
+}
+
+bool LocateGameCode(bool tested)
+{
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    std::string error;
+    if (base && gameLookup::Initialize(base, error)) {
+        return true;
+    }
+    if (tested) {
+        // Most likely another plugin already changed a function. The patch
+        // groups it did not touch can still apply.
+        REX::INFO("Creation Menu Overhaul: {}. Using the tested version's addresses.", error);
+        gameLookup::UseReferenceAddresses();
+        return true;
+    }
+    REX::WARN("Creation Menu Overhaul: this game version is not compatible: {}. The menu is unchanged.", error);
+    return false;
 }
 
 bool InstallMarketplaceEntryHooks()
@@ -1372,17 +1694,17 @@ bool InstallMarketplaceEntryHooks()
 
     // Install the layout before the warning and Home widgets are built.
     constexpr std::uintptr_t constructCall = 0x13C4EC0;
-    const auto* site = reinterpret_cast<const std::byte*>(base + constructCall);
-    const auto destination = static_cast<std::intptr_t>(constructCall + 5) +
+    const auto* site = reinterpret_cast<const std::byte*>(base + gameLookup::Rva(constructCall));
+    const auto destination = static_cast<std::intptr_t>(gameLookup::Rva(constructCall) + 5) +
         ReadMarketplaceField<std::int32_t>(site, 1);
-    if (ReadMarketplaceField<unsigned char>(site, 0) != 0xE8 || destination != marketplaceConstructRva) {
+    if (ReadMarketplaceField<unsigned char>(site, 0) != 0xE8 || destination != gameLookup::Rva(marketplaceConstructRva)) {
         REX::WARN("Creation Menu Overhaul: unexpected storefront constructor call");
         return false;
     }
 
     marketplaceModule = base;
     auto& trampoline = REL::GetTrampoline();
-    trampoline.write_call<5>(base + constructCall, &PrepareAndConstructMarketplace);
+    trampoline.write_call<5>(base + gameLookup::Rva(constructCall), &PrepareAndConstructMarketplace);
     FlushInstructionCache(GetCurrentProcess(), site, 5);
     return true;
 }
@@ -1393,10 +1715,13 @@ SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* sfse)
     if (!sfse) {
         return false;
     }
-    SFSE::Init(sfse, { .trampoline = true, .trampolineSize = 128 });
-    if (const auto runtime = sfse->RuntimeVersion(); runtime != supportedRuntime) {
-        REX::WARN("Creation Menu Overhaul: Starfield {} is not supported. This version requires {}.",
-            runtime.string(), supportedRuntime.string());
+    SFSE::Init(sfse, { .trampoline = true, .trampolineSize = pluginTrampolineSize });
+    const auto runtime = sfse->RuntimeVersion();
+    if (runtime != testedRuntime) {
+        REX::INFO("Creation Menu Overhaul: Starfield {} is newer or older than the tested {}. "
+                  "Looking for the menu code.", runtime.string(), testedRuntime.string());
+    }
+    if (!LocateGameCode(runtime == testedRuntime)) {
         return false;
     }
     ReadLayoutMode();

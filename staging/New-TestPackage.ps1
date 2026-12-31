@@ -32,38 +32,34 @@ try {
     $stage = New-Item -ItemType Directory -Path "build/staging/$candidateName"
     $pluginPath = "SFSE/Plugins/$($dll.Name)"
     $settingsPath = 'SFSE/Plugins/CreationMenuOverhaul.ini'
+    $docsPath = 'Docs/Creation Menu Overhaul'
     $root = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'package')
-    New-Item -ItemType Directory -Path "$root/fomod","$root/SFSE/Plugins" | Out-Null
-    Copy-Item -LiteralPath $dll.FullName -Destination "$root/$pluginPath"
-    $entries = @('fomod/info.xml', 'fomod/ModuleConfig.xml', $pluginPath)
-    foreach ($mode in @('Standard', 'Ultrawide')) {
-        $preset = "installer/$mode/$settingsPath"
-        $settings = (Get-Content -LiteralPath $preset -Raw).Trim() -split '\r?\n'
-        if ($settings.Count -ne 2 -or $settings[0] -cne '[Layout]' -or $settings[1] -cne "Mode=$mode") {
-            throw "Invalid layout preset: $preset"
-        }
-        New-Item -ItemType Directory -Path "$root/$mode/SFSE/Plugins" | Out-Null
-        Copy-Item -LiteralPath $preset -Destination "$root/$mode/$settingsPath"
-        $entries += "$mode/$settingsPath"
+    New-Item -ItemType Directory -Path "$root/SFSE/Plugins","$root/$docsPath" | Out-Null
+
+    if ((Get-Content -LiteralPath "installer/$settingsPath") -cnotcontains 'Mode=Auto') {
+        throw 'The shipped settings file must select Mode=Auto.'
     }
 
-    Copy-Item -LiteralPath 'installer/fomod/ModuleConfig.xml' -Destination "$root/fomod"
+    # Source file for each path in the package.
+    $files = [ordered]@{
+        $pluginPath = $dll.FullName
+        $settingsPath = "installer/$settingsPath"
+        "$docsPath/COPYING" = 'COPYING'
+        "$docsPath/EXCEPTIONS" = 'EXCEPTIONS'
+        "$docsPath/THIRD-PARTY-NOTICES.txt" = 'installer/licenses/THIRD-PARTY-NOTICES.txt'
+    }
+    foreach ($entry in $files.GetEnumerator()) {
+        Copy-Item -LiteralPath $entry.Value -Destination "$root/$($entry.Key)"
+    }
     @"
-<?xml version="1.0" encoding="UTF-8"?>
-<fomod>
-  <Name>Creation Menu Overhaul</Name>
-  <Author>JerKnuts</Author>
-  <Version>$version</Version>
-</fomod>
-"@ | Set-Content -LiteralPath "$root/fomod/info.xml" -Encoding UTF8
+Creation Menu Overhaul $version
+Copyright (C) 2026 JerKnuts
+Licensed under GPL-3.0 with the Modding and Linking Exceptions.
 
-    # Every file the installer names must be in the package.
-    [xml]$config = Get-Content -LiteralPath "$root/fomod/ModuleConfig.xml" -Raw
-    foreach ($file in $config.SelectNodes('//file')) {
-        if ($entries -cnotcontains $file.source.Replace('\', '/')) {
-            throw "ModuleConfig.xml names a missing file: $($file.source)"
-        }
-    }
+Source code for this version:
+https://github.com/JerKnuts/Ultrawide-Creations-Menu/tree/v$version
+"@ | Set-Content -LiteralPath "$root/$docsPath/SOURCE.txt" -Encoding UTF8
+    $entries = @($files.Keys) + "$docsPath/SOURCE.txt"
 
     $archiveName = "Creation Menu Overhaul-v$version.zip"
     $archive = Join-Path $stage.FullName $archiveName

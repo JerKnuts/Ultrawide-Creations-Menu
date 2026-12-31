@@ -2,9 +2,10 @@
 
 ## Supported runtime
 
-The current native offsets and stock-byte checks target Starfield 1.16.244.
-Every executable patch verifies its expected bytes before writing. A game
-update requires a new compatibility review even when the menu appears to open.
+Addresses in the source are those of Starfield 1.16.244, the tested version.
+At startup the plugin finds the same functions by fingerprint, so an update
+that only moves them keeps working. Every patch still verifies its expected
+bytes before writing. Test the menu again after any game update.
 
 ## Viewport integration
 
@@ -23,9 +24,9 @@ mode. Standard keeps both stock viewport branches and uses a 16:9 layout.
 ## Home and results layouts
 
 The Home banner and card rows are native widgets with explicit rectangles,
-spacing, and draw calls. The compact layout centers a seven-card banner and
-rows within the 3840-wide logical storefront. View All and search pages use a
-seven-column grid on the same horizontal pitch as Home, with reduced row spacing.
+spacing, and draw calls. The compact layout centers the banner and rows within
+the 3840-wide logical storefront. View All and search pages use a grid on the
+same horizontal pitch as Home: seven columns at 16:9 and nine at 21:9.
 
 Artwork textures are borrowed from the storefront cache. Rapid browsing can
 evict an entry before its card draws, so the draw guard confirms that the
@@ -74,6 +75,8 @@ coordinates outside the resized image and its true vertical center.
 
 Test Standard at 16:9 without Native Ultrawide Menus and Ultrawide at
 3440x1440 with Native Ultrawide Menus 6.0.
+With `Mode=Auto`, also check a 21:9 display without Native Ultrawide Menus,
+which should get the Standard layout with side bars.
 A release pass should cover the first Creations entry after a cold launch,
 Home, View All, search, Options, free and paid items, discounts, bundles,
 Load Order navigation through the first and last entries, detail actions,

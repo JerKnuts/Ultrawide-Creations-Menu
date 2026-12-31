@@ -4,8 +4,83 @@ All notable changes to Creation Menu Overhaul, formerly Ultrawide Creations Menu
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-30
+
+First full release. The same plugin as 0.9.4 with the documentation brought up
+to date. Since 0.6.11:
+
+- One plain ZIP that picks the Standard or Ultrawide layout automatically.
+- Ultrawide Home, View All and search match Standard's card size and show more
+  cards.
+- Survives game updates that only move the menu code.
+- Skips the notice shown on entering Creations.
+- Licensed under GPL-3.0 with the Modding and Linking Exceptions.
+
+## [0.9.4] - 2026-12-30
+
+- The notice shown on entering Creations is now skipped without being drawn.
+
+## [0.9.3] - 2026-12-30
+
+- Experimental: the entry notice now closes at once, without waiting for the
+  store to load.
+
+## [0.9.2] - 2026-12-30
+
+- Moved the Ultrawide Home row arrows inward and centered them on their rows.
+
+## [0.9.1] - 2026-12-30
+
+- Made the Ultrawide category list more compact.
+- The notice shown on entering Creations now closes once the store has loaded,
+  without the eight-second minimum.
+
+## [0.9.0] - 2026-12-30
+
+- The plugin now finds the Creations menu code by fingerprint instead of
+  refusing to load on other game versions. It keeps working if an update only
+  moves that code, and leaves the menu stock if the code changed.
+
+## [0.8.4] - 2026-12-30
+
+- Grew the Ultrawide banner downward instead of upward, clear of the header fade,
+  which also keeps the tags and slide dots on it.
+- Tightened the Ultrawide Home row spacing to make room.
+
+## [0.8.3] - 2026-12-30
+
+- Made the Ultrawide banner taller, growing upward, and centered its arrows on it.
+- Lowered the Ultrawide slide dots into line with the tags.
+
+## [0.8.2] - 2026-12-30
+
+- Fixed the banner and its arrows taking clicks far below the banner, which
+  blocked the first Home row.
+
+## [0.8.1] - 2026-12-30
+
+- Shrunk the Ultrawide banner tags and slide dots to match the smaller banner.
+- Halved the Ultrawide category headings and View All label, and moved the Home
+  cards up under the smaller headings.
+
+## [0.8.0] - 2026-12-30
+
+- Made Ultrawide Home, View All, and search look like Standard does on the same
+  monitor: cards have the same size and shape, rows have the same spacing, and
+  the banner shrinks to match. A Home row now holds eight Creations plus View
+  All, results use nine columns, and a third Home row is visible.
+
+## [0.7.0] - 2026-12-30
+
+- The layout is now chosen automatically: Ultrawide on a wide screen with Native
+  Ultrawide Menus, and Standard otherwise. `Mode=Standard` and `Mode=Ultrawide`
+  in the settings file still choose it by hand.
+- Ultrawide without Native Ultrawide Menus, or on a screen that is not wide
+  enough, now uses the Standard layout instead of leaving the menu unchanged.
+- Replaced the installer's layout choice with a plain ZIP.
 - Licensed the project under GPL-3.0 with the Modding and Linking Exceptions,
-  matching CommonLibSF.
+  matching CommonLibSF, and added the license files, third-party notices, and
+  source link to the ZIP.
 
 ## [0.6.11] - 2026-12-07
 
